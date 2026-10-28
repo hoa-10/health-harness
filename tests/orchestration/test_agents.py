@@ -60,6 +60,14 @@ def test_each_effort_level_requests_independent_tools_in_one_batch():
         assert "together" in lowered
 
 
+def test_planner_tasks_name_required_signals_without_prescribing_analysis_rules():
+    planner_prompt = (ha._PROMPTS.parent / "hard" / "planner.md").read_text(encoding="utf-8").lower()
+
+    assert "name the requested signals and scope" in planner_prompt
+    assert "name no metrics" not in planner_prompt
+    assert "do not prescribe tool names" in planner_prompt
+
+
 def test_worker_reply_status_is_derived_from_its_missing_lines():
     done = ha.parse_worker_reply("Mean daily steps over the last 28 days: 8000 steps.")
     assert done["status"] == "complete" and done["missing"] == [] and done["artifacts"] == []
