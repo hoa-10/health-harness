@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from eval.end2end.eval_e2e import (
+    ablation_config,
     backend_trace,
     format_progress,
     is_provider_exhaustion,
@@ -13,6 +14,20 @@ from eval.end2end.eval_e2e import (
     run_with_workers,
     validate_parallelism,
 )
+
+
+@pytest.mark.parametrize("name,reasoning,verification,repair", [
+    ("legacy", False, False, False),
+    ("reasoning_only", True, False, False),
+    ("verify_only", False, True, False),
+    ("full", True, True, True),
+])
+def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verification, repair):
+    config = ablation_config(name, max_parallel=2, literature_search=False)
+
+    assert (config.reasoning_enabled, config.verification_enabled,
+            config.semantic_repair_enabled) == (reasoning, verification, repair)
+    assert config.max_parallel == 2 and config.literature_search is False
 
 
 def test_backend_trace_records_actual_successful_fallback_model():
