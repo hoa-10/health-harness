@@ -162,6 +162,8 @@ availability, not by a harness crash. The result files are resumable with the sa
 - Even a neutral worker task previously received the full `OPTIONS` section through the shared
   request context. Analysis workers now receive the question, compact data profile and clock without
   answer choices; planning, verification and synthesis retain the complete answer contract.
+- Worker and planner wording now draws a clean boundary: tasks name the signals and scope they need,
+  never the answer label, tool, method, threshold or calibrated scale; workers return neutral findings.
 
 These changes enforce independent evidence production and reduce avoidable retries. They are not
 category-, metric- or dataset-specific, and remain subject to the same pinned paired evaluation gate.
