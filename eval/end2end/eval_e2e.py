@@ -138,6 +138,7 @@ def ablation_config(name: str, *, max_parallel: int = 1,
         verification_enabled=verification,
         semantic_repair_enabled=repair,
         max_verification_rounds=1,
+        provider_fallback_enabled=False,   # a fallback answer would mix backends inside one protocol
     )
 
 
@@ -328,15 +329,22 @@ def save(path: Path, rec: dict) -> None:
         os.fsync(f.fileno())
 
 
+TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProtocolError")
+
+
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],
-                 rerun_failed: bool = False) -> list[tuple[dict, str]]:
-    """Return unfinished jobs. A saved (question, mode) pair is the resume checkpoint."""
+                 rerun_failed: bool = False, provider: str | None = None) -> list[tuple[dict, str]]:
+    """Return unfinished jobs. A saved (question, mode) pair is the resume checkpoint, unless it says nothing
+    about the model: it ran on another backend, or the connection dropped before an answer."""
+    def invalid(rec: dict) -> bool:
+        return ((provider is not None and rec.get("actual_provider", provider) != provider)
+                or (rec.get("choice") is None and any(e in (rec.get("failure") or "") for e in TRANSPORT_ERRORS))
+                or (rerun_failed and rec.get("choice") is None))
     return [
         (row, mode)
         for row in sample
         for mode in modes
-        if (row["id"], mode) not in done
-        or (rerun_failed and done[(row["id"], mode)].get("choice") is None)
+        if (row["id"], mode) not in done or invalid(done[(row["id"], mode)])
     ]
 
 
@@ -442,7 +450,9 @@ async def main() -> None:
             except json.JSONDecodeError:   # a line cut by a power-off
                 continue
             done[(r["id"], r["mode"])] = r
-    todo = pending_jobs(sample, modes, done, args.rerun_failed)
+    provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
+                       temperature=float(os.environ.get("E2E_TEMPERATURE", "0.7")))
+    todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name)
     run_name = args.run_name or Path(args.results).stem
     print(f"[{run_name}] {len(sample)} questions x {len(modes)} modes, "
           f"{len(sample) * len(modes) - len(todo)} done, "
@@ -451,8 +461,6 @@ async def main() -> None:
     # harness: Qwen's recommended non-thinking temperature (greedy decoding made a 9B model loop);
     # direct keeps the paper's temperature 0 (set per call in run_direct)
     # E2E_TEMPERATURE: lower it for ablations on a strong model to cut run-to-run noise
-    provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
-                       temperature=float(os.environ.get("E2E_TEMPERATURE", "0.7")))
     model = provider.models["medium"]
     run_started = time.time()
     if not args.report_only and todo:
