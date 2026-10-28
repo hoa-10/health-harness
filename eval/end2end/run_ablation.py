@@ -30,7 +30,7 @@ TEMPERATURE = os.environ.get("E2E_TEMPERATURE", "0.7" if PROVIDER == "local" els
 MODEL = os.environ.get("ABLATION_MODEL", "" if PROVIDER == "9router"
                        else os.environ.get("LOCAL_LLM_MODEL", ""))
 ROLE_MODELS = {
-    "easy": os.environ.get("ABLATION_EASY_MODEL", "gh/gpt-4o-mini"),
+    "easy": os.environ.get("ABLATION_EASY_MODEL", "gh/gpt-4.1"),
     "medium": os.environ.get("ABLATION_MEDIUM_MODEL", "gh/gpt-4.1"),
     "hard": os.environ.get("ABLATION_HARD_MODEL", "gh/gpt-4.1"),
     "node": os.environ.get("ABLATION_NODE_MODEL", "gh/gpt-4o-mini"),
