@@ -39,4 +39,5 @@ TASK: short_id
 AGENT: one name from the agents above
 DEPENDS ON: none (or the ids of the tasks whose conclusions it needs, comma-separated)
 QUESTION: what this task must find out
+$reasoning
 $evidence

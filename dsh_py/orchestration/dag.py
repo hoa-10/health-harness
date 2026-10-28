@@ -27,6 +27,8 @@ class TaskNode:
     evidence_query: dict[str, Any] | None = None   # evidence_agent tasks: {signals, outcome, population}
     question: str = ""            # the sub-question the task must answer
     conclude_as: str = ""         # the form its conclusion must take (e.g. "one label: low / middle / good")
+    rationale: str = ""           # why this task is necessary (brief, not private chain-of-thought)
+    success_check: str = ""       # observable evidence required before its conclusion is trusted
 
 class PlanError(ValueError):
     """The planner's output is not a usable DAG. `problems` lists every issue found."""
@@ -37,6 +39,7 @@ class PlanError(ValueError):
 
 _LABELS = {"task": "id", "agent": "agent", "title": "title", "depends on": "depends_on",
            "question": "question", "conclude as": "conclude_as",
+           "why needed": "rationale", "success check": "success_check",
            "instructions": "instructions", "must report": "must_report",
            "signals": "signals", "outcome": "outcome", "population": "population"}
 _LABEL = re.compile(r"^\s*[*#>-]*\s*\**(" + "|".join(_LABELS) + r")\**\s*:\s*(.*)$", re.I)
@@ -141,6 +144,8 @@ def parse_plan(text: str, agents: Collection[str] | None = None, default_agent: 
             evidence_query=t["evidence_query"] if isinstance(t.get("evidence_query"), dict) else None,
             question=question,
             conclude_as=conclude_as,
+            rationale=str(t.get("rationale") or "").strip(),
+            success_check=str(t.get("success_check") or "").strip(),
         ))
 
     ids = [n.id for n in nodes]
@@ -175,6 +180,8 @@ def plan_to_json(nodes: list[TaskNode]) -> list[dict[str, Any]]:
          "depends_on": list(n.depends_on), "must_report": list(n.must_report),
          **({"evidence_query": n.evidence_query} if n.evidence_query else {}),
          **({"question": n.question, "conclude_as": n.conclude_as} if n.question else {})}
+        | ({"rationale": n.rationale} if n.rationale else {})
+        | ({"success_check": n.success_check} if n.success_check else {})
         for n in nodes
     ]
 

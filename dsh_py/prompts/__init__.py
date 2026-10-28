@@ -69,7 +69,7 @@ def clock_note(now: datetime | None = None) -> str:
 
 # --- planned pipeline (medium / hard) ---------------------------------------
 
-PLANNER = Template(load("hard/planner"))    # $agents, $max_tasks, $evidence
+PLANNER = Template(load("hard/planner"))    # $agents, $max_tasks, $reasoning, $evidence
 NODE = Template(load("hard/node"))          # $node_id
 DECIDE = load("hard/decide")                # the planner deciding the final answer from the tasks' conclusions
 
@@ -81,6 +81,11 @@ PLANNER_EVIDENCE = (
     "or measurement, e.g. type 2 diabetes, urinary incontinence), never words such as increase, risk of, presence or "
     "the direction of effect. For example, a question on diabetes risk from heart and activity data adds one task: "
     "AGENT: evidence_agent with SIGNALS: resting heart rate; cardiorespiratory fitness and OUTCOME: type 2 diabetes."
+)
+PLANNER_REASONING = (
+    "For each task also add `WHY NEEDED:` (one sentence explaining which decision dependency it resolves) and "
+    "`SUCCESS CHECK:` (one sentence naming the observable evidence and scope required to trust its conclusion). "
+    "Keep both concise; report the contract, not hidden chain-of-thought."
 )
 REPLAN = Template("""Your previous plan was rejected. Problems found:
 $problems

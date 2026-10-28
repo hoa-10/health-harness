@@ -98,6 +98,7 @@ def agent_problems(nodes: list[TaskNode], unrecorded: frozenset[str] = frozenset
 def _plan_record(nodes: list[TaskNode]) -> list[dict[str, Any]]:
     """What the state keeps of a plan: who does what, after what."""
     return [{"id": n.id, "agent": n.agent, "depends_on": list(n.depends_on), "question": n.question or n.instructions,
+             **({"rationale": n.rationale, "success_check": n.success_check} if n.rationale else {}),
              **({"evidence_query": n.evidence_query} if n.evidence_query else {})} for n in nodes]
 
 
@@ -108,6 +109,8 @@ def task_message(node: TaskNode, request: str, parents: list[NodeState]) -> str:
         contract = f"TASK: {node.question}\nCONCLUDE AS: {node.conclude_as or DEFAULT_CONCLUSION}"
     else:   # a plan in the older instructions / must-report form
         contract = f"TASK: {node.instructions}\nMUST REPORT:\n" + "\n".join(f"- {c}" for c in node.must_report)
+    if node.rationale:
+        contract += f"\nWHY THIS TASK MATTERS: {node.rationale}\nSUCCESS CHECK: {node.success_check}"
     message = f"{contract}\n\nThe user's request and supplied data:\n{request}"
     if parents:
         message += ("\n\nConclusions of the tasks this one depends on (work around what they could not deliver):\n\n"
@@ -288,6 +291,7 @@ async def run_planned(
     async def call_planner(prompt: str) -> str:
         sp = ha.system_prompt(level, hp.PLANNER.substitute(
             agents=ha.catalog_text(cfg.literature_search), max_tasks=max_tasks,
+            reasoning=hp.PLANNER_REASONING if cfg.reasoning_enabled else "",
             evidence=hp.PLANNER_EVIDENCE if cfg.literature_search else ""))
         res = await run_subagent(prompt, planner_llm, system_prompt=sp)
         if res.stop_reason != "completed":
@@ -296,7 +300,14 @@ async def run_planned(
 
     def validate_plan(text: str) -> list[TaskNode]:
         nodes = parse_plan(text, ha.plannable(cfg.literature_search), max_tasks=max_tasks)
-        if problems := agent_problems(nodes, unrecorded):
+        problems = agent_problems(nodes, unrecorded)
+        if cfg.reasoning_enabled:
+            for node in nodes:
+                if not node.rationale:
+                    problems.append(f"task {node.id!r}: rationale is required when reasoning is enabled")
+                if not node.success_check:
+                    problems.append(f"task {node.id!r}: success_check is required when reasoning is enabled")
+        if problems:
             raise PlanError(problems)
         return nodes
 
@@ -425,6 +436,13 @@ async def run_planned(
                 record_attempt(2, nodes, [])
                 trace("plan/created", attempt=2, plan=plan_to_json(nodes))
             state.plan.nodes = _plan_record(nodes)
+            if cfg.reasoning_enabled:
+                trace("reasoning/contract", tasks=[{
+                    "id": node.id,
+                    "rationale": node.rationale,
+                    "success_check": node.success_check,
+                    "depends_on": list(node.depends_on),
+                } for node in nodes])
             state.nodes = {n.id: NodeState(n.id, n.agent, n.question or n.instructions) for n in nodes}
 
             await run_dag(nodes, run_node, cfg.max_parallel)
