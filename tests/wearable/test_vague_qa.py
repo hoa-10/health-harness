@@ -112,9 +112,19 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
     seen: dict = {}
 
     async def complete(self, req):
-        seen["tools"] = [t["name"] for t in req.tools or []]
-        seen["prompt"] = json.dumps(req.messages, ensure_ascii=False)
-        return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": "Answer: A"}]})
+        system = req.messages[0]["content"]
+        if "You are the planner" in system:
+            reply = json.dumps({"tasks": [{"id": "activity", "agent": "activity_agent", "depends_on": [],
+                                            "instructions": "Answer the request.",
+                                            "must_report": ["a supported conclusion"]}]})
+        elif "All tasks of the validated plan have finished" in system:
+            seen["writer_prompt"] = json.dumps(req.messages, ensure_ascii=False)
+            reply = "Answer: A"
+        else:
+            seen["tools"] = [t["name"] for t in req.tools or []]
+            seen["prompt"] = json.dumps(req.messages, ensure_ascii=False)
+            reply = "CONCLUSION: yesterday's steps support A\nEVIDENCE: supplied records"
+        return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": reply}]})
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     rows = [{"user_id": 1, "date": date(2025, 3, d), "steps": 1000.0 * d} for d in range(1, 11)]
@@ -123,6 +133,6 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
     result = await runner.run_task(task_text(item, rows), provider=openrouter("k"), tier="easy", workspace=tmp_path,
                                    now=datetime(2025, 3, 5, 9, 0), data_window=False, output_format="METRIC: x")
     assert {"query_metric", "compare_ranges", "trend_range"} <= set(seen["tools"])
-    assert "METRIC: x" in seen["prompt"] and "Analysis window" not in seen["prompt"]
+    assert "METRIC: x" in seen["writer_prompt"] and "Analysis window" not in seen["prompt"]
     assert "2025-03-05 09:00" in seen["prompt"] and "steps=" not in seen["prompt"].lower().replace(" ", "")
     assert result.state.choice == "A"

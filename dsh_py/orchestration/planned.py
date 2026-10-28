@@ -40,7 +40,7 @@ from dsh_py.wearable.data import mentioned_metrics
 
 JUDGE_PASS = 0.5            # judge noul below this = check failed
 JEV_STATE_CHARS = 60_000    # Jev's context is 32k tokens; keep the state well under it
-LEVEL_TASKS = {"medium": 2, "hard": MAX_NODES}   # most tasks a plan may have at each level
+LEVEL_TASKS = {"easy": 1, "medium": 2, "hard": MAX_NODES}  # effort budget; every level uses the same flow
 BLOCKING_JUDGES = ("safe",)  # still failing after the revision: the answer is withheld; other judges only warn
 
 
@@ -497,13 +497,13 @@ async def run_planned(
             reference = task if state.input.data is not None else ""
             allowed_text = "\n".join((blocks, *(t for ts in tool_texts.values() for t in ts), evidence_json,
                                       json.dumps(options), reference))
-            reviews = (1,) if not config.output_policy else (1, 2)
+            reviews = (1,) if not cfg.output_policy else (1, 2)
             for review in reviews:
                 await writer.kick()
                 answer = final_assistant_output(writer_session)
                 if not answer.strip():
                     raise PipelineFailure("the decision produced an empty answer")
-                if not config.output_policy:
+                if not cfg.output_policy:
                     state.answer = answer
                     trace("output/policy-skipped", reason="disabled by RunConfig")
                     break

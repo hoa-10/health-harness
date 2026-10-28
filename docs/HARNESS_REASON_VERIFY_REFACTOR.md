@@ -16,9 +16,9 @@ Status: Step 2 design, frozen before implementation.
 
 | Problem | Change | Expected effect |
 |---|---|---|
-| A text-only reply currently ends the loop immediately | Add typed `analyze -> verify -> synthesize` transitions | Medium/hard answers cannot bypass verification |
+| Different tiers currently enter different pipelines | Use one `plan -> analyze -> verify -> synthesize` state machine for every tier | Routing changes effort, never reasoning semantics |
+| A text-only reply currently ends the loop immediately | Add typed `analyze -> verify -> synthesize` transitions | Answers cannot bypass the configured verification policy |
 | Recovery only reacts to tool exceptions | Let verification return bounded semantic repair feedback | Repair unsupported, contradictory, or incomplete conclusions |
-| Easy tasks can require an unavailable computation | Permit one general escalation to the planned/code path | Avoid guessing without restoring calibrated tools |
 | Final writer cannot repair a bad worker conclusion | Verify the evidence ledger before synthesis and rerun only affected work | Correct the source conclusion rather than polishing it |
 | 9Router model fallback never leaves 9Router | One resilient client owns 9Router and local-Qwen candidates | Automatic provider fallback with one policy and one log |
 | Token/backend/verification behavior is not measurable | Add run-level usage and phase/backend events | Reproducible ablations and failure diagnosis |
@@ -26,22 +26,20 @@ Status: Step 2 design, frozen before implementation.
 ## Target protocol
 
 ```text
-route/assess
+route/assess (selects effort only)
     |
-    +-- easy ------> focused analysis -----> inline scope check ------> synthesis
-    |
-    `-- medium/hard -> plan -> analysis DAG -> evidence ledger -> verifier
-                                                        ^            |
-                                                        | revise     | pass
-                                                        +-- max N ---+
-                                                                     v
-                                                                 synthesis
+    v
+plan -> analysis DAG -> evidence ledger -> verifier -> synthesis
+          ^                                  |
+          |----------- bounded repair -------|
 ```
 
 The routing agent estimates difficulty from the requested reasoning and available evidence,
-never from a dataset category name. Easy remains direct. Medium/hard must pass a fresh-context
-verifier. Verification can request a bounded repair; it cannot create a new answer from no
-evidence.
+never from a dataset category name. Every tier uses the same phases and implementation. The tier
+only changes model/effort prompt and bounded resources (for example, task/step/token budgets), so
+easy work stays fast without becoming a separate direct path. When verification is enabled, every
+tier reaches the verifier; its effort prompt determines how terse or thorough the check is.
+Verification can request a bounded repair; it cannot create a new answer from no evidence.
 
 ### Verification contract
 
@@ -109,7 +107,8 @@ Run the same modes through 9Router and local Qwen 3.5 9B.
    environments, and generated evaluation outputs.
 1. Add config, usage accounting, phase/backend events, and tests; behavior remains legacy.
 2. Add the single resilient 9Router -> local-Qwen client and failure-injection tests.
-3. Add the compact reasoning/evidence contract and generic escalation, behind a flag.
+3. Unify every tier on the planned state machine and add the compact reasoning/evidence contract,
+   behind a flag.
 4. Add verifier, bounded semantic repair, and synthesis transitions, behind a flag.
 5. Add the ablation evaluator and run the frozen experiments.
 

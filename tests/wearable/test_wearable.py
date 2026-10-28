@@ -228,16 +228,25 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
         return RouteDecision(tier="easy", jev_tier="easy", probabilities={"easy": 1.0})
 
     async def complete(self, req):
-        seen["tools"] = [t["name"] for t in req.tools or []]
-        seen["system"] = req.messages[0]["content"]
-        seen["user"] = json.dumps(req.messages[-1]["content"])
-        return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": "Mean RHR is 61.\nAnswer: A"}]})
+        system = req.messages[0]["content"]
+        if "You are the planner" in system:
+            reply = json.dumps({"tasks": [{"id": "heart", "agent": "cardio_agent", "depends_on": [],
+                                            "instructions": "Answer the request.",
+                                            "must_report": ["a supported conclusion"]}]})
+        elif "All tasks of the validated plan have finished" in system:
+            reply = "Mean RHR is 61.\nAnswer: A"
+        else:
+            seen["tools"] = [t["name"] for t in req.tools or []]
+            seen["system"] = system
+            seen["user"] = json.dumps(req.messages[-1]["content"])
+            reply = "CONCLUSION: mean RHR is 61\nEVIDENCE: supplied records"
+        return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": reply}]})
 
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task(text, provider=openrouter("k"), jev_api_key="k", workspace=tmp_path)
+    result = await runner.run_task(text, provider=openrouter("k"), jev_api_key="k", workspace=tmp_path,
+                                   config=runner.RunConfig(output_policy=False))
     assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
-    assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
-    assert "Answer: <letter>" in seen["system"]                               # multiple-choice instruction
+    assert seen["tools"] == list(runner.health_agents.AGENTS["cardio_agent"].tools)
     assert result.state.choice == "A" and result.state.input.data.end == END

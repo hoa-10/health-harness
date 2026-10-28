@@ -1,5 +1,4 @@
-"""Jev routing rule, Decisions API client, OpenRouter stream quirks, and the
-runner's three tier paths (easy / medium / hard) with the LLM mocked out."""
+"""Jev routing, provider behavior, and the runner's shared effort-level flow."""
 
 from __future__ import annotations
 import json
@@ -135,7 +134,17 @@ def _text(t: str) -> LlmResponse:
     return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": t}]})
 
 
-async def test_runner_easy_runs_the_general_agent_alone(tmp_path, monkeypatch):   # medium / hard: test_planned.py
+def _shared_flow_reply(system: str, answer: str = "done") -> str:
+    if "You are the planner" in system:
+        return json.dumps({"tasks": [{"id": "analysis", "agent": "code_agent", "depends_on": [],
+                                      "instructions": "Answer the request.",
+                                      "must_report": ["a supported conclusion"]}]})
+    if "All tasks of the validated plan have finished" in system:
+        return answer
+    return "CONCLUSION: supported result\nEVIDENCE: supplied input"
+
+
+async def test_runner_easy_uses_the_shared_pipeline_with_light_effort(tmp_path, monkeypatch):
     calls = []
     tier = "easy"
 
@@ -145,25 +154,24 @@ async def test_runner_easy_runs_the_general_agent_alone(tmp_path, monkeypatch): 
     async def fake_complete(self, req: LlmRequest):
         system = req.messages[0]["content"]
         calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []], "system": system})
-        return _text("done")
+        return _text(_shared_flow_reply(system))
 
     monkeypatch.setattr(runner, "classify_task", fake_classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("analyse", provider=openrouter("k"), jev_api_key="k", workspace=tmp_path)
+    result = await runner.run_task("analyse", provider=openrouter("k"), jev_api_key="k", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
 
     assert result.tier == tier and result.answer == "done"
-    assert result.turn_end == "completed" and result.error is None
+    assert result.error is None
     assert result.session[0].type == "route/decision"
     executor = calls[-1]
     assert executor["model"] == OPENROUTER_MODELS[tier]
-    agents = runner.health_agents
-    assert executor["tools"] == list(agents.AGENTS[agents.GENERAL].tools)     # the general agent's tool set
     levels = runner.health_prompts.LEVELS
-    assert executor["system"].startswith(levels[tier] + "\n\n" + runner.health_prompts.ROLE)
-    assert all(levels[t] not in executor["system"] for t in levels if t != tier)
-    assert len(calls) == 1 and result.state.plan.nodes == []
-    node = result.state.nodes["answer"]
-    assert node.agent == agents.GENERAL and node.status == "done" and node.tools == []
+    assert all(call["system"].startswith(levels[tier]) for call in calls)
+    assert all(levels[t] not in call["system"] for call in calls for t in levels if t != tier)
+    assert len(calls) == 3 and len(result.state.plan.nodes) == 1
+    node = result.state.nodes["analysis"]
+    assert node.agent == "code_agent" and node.status == "done" and node.tools == []
 
 
 def test_providers(monkeypatch):
@@ -308,7 +316,8 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
         calls.append((self.base_url, request.model))
         if self.base_url == primary.base_url:
             raise LlmRequestError("HTTP 503: upstream unavailable")
-        return _text("fallback answer")
+        system = request.messages[0]["content"]
+        return _text(_shared_flow_reply(system, "fallback answer"))
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr(runner, "local_qwen", lambda: fallback)
@@ -319,12 +328,11 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
     )
 
     assert result.answer == "fallback answer"
-    assert calls == [(primary.base_url, "remote-model"), (fallback.base_url, "qwen-9b")]
+    assert calls == [(primary.base_url, "remote-model"), *[(fallback.base_url, "qwen-9b")] * 3]
     attempts = [event for event in result.session.events if event.type == "llm/attempt"]
-    assert [(event.provider, event.model, event.outcome) for event in attempts] == [
-        ("9router", "remote-model", "failure"),
-        ("local-qwen", "qwen-9b", "success"),
-    ]
+    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "failure")) == 1
+    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "skipped")) == 2
+    assert [(event.provider, event.outcome) for event in attempts].count(("local-qwen", "success")) == 3
 
 
 async def test_make_llm_falls_back_after_rate_limit(monkeypatch):
@@ -414,32 +422,36 @@ async def test_runner_without_jev_or_laya_fails_before_executor_llm(tmp_path, mo
 
 async def test_easy_and_medium_runs_fill_the_same_run_state(tmp_path, monkeypatch):
     async def complete(self, req):
-        return _text("done")
+        return _text(_shared_flow_reply(req.messages[0]["content"]))
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("How many steps today?", provider=openrouter("k"), tier="easy", workspace=tmp_path)
     state = result.state
     assert state.input.tier == "easy" and state.input.task == "How many steps today?"
     assert state.input.clock.startswith("Current local date and time")
-    assert state.answer == "done" and state.ok and state.budget.llm_calls == 1
-    assert state.plan.nodes == [] and list(state.nodes) == ["answer"] and state.withheld == ""
+    assert state.answer == "done" and state.ok and state.budget.llm_calls == 3
+    assert len(state.plan.nodes) == 1 and list(state.nodes) == ["analysis"] and state.withheld == ""
 
 
 async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
-    async def complete(self, req):            # keeps calling a tool forever
+    async def complete(self, req):            # planner succeeds; its worker keeps calling a tool forever
+        if "You are the planner" in req.messages[0]["content"]:
+            return _text(json.dumps({"tasks": [{"id": "analysis", "agent": "activity_agent", "depends_on": [],
+                                                 "instructions": "Answer the request.",
+                                                 "must_report": ["a supported conclusion"]}]}))
         return LlmResponse(message={"role": "assistant", "content": [{
-            "type": "tool-call", "id": "c", "name": "read_file", "arguments": '{"file_path": "x"}'}]})
+            "type": "tool-call", "id": "c", "name": "get_window", "arguments": '{"metric": "steps"}'}]})
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("loop", provider=openrouter("k"), tier="easy", workspace=tmp_path,
                                    config=runner.RunConfig(max_llm_calls=3))
     # The first failure gets one bounded self-healing model turn. Repeating the
     # exact failed call is then denied and the final call must conclude.
-    assert not result.state.ok and "budget" in result.error and result.state.budget.llm_calls == 3
-    assert result.state.nodes["answer"].status == "failed"
+    assert not result.state.ok and "no task produced" in result.error and result.state.budget.llm_calls == 3
+    assert result.state.nodes["analysis"].status == "failed"
     # Both attempts remain in the audit trace; the second is denied by the
     # repeated-call guard before the tool body can execute.
-    assert result.state.nodes["answer"].tools == ["read_file", "read_file"]
+    assert result.state.nodes["analysis"].tools == ["get_window", "get_window"]
 
 
 async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, monkeypatch):
@@ -453,13 +465,13 @@ async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, mo
 
     async def complete(self, req):
         executor_prompts.append(req.messages[0]["content"])
-        return _text("done")
+        return _text(_shared_flow_reply(req.messages[0]["content"]))
 
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, use_jev=False)
     assert result.tier == "easy" and result.decision["model"] == "laya"
-    assert route_keys == ["laya"] and len(executor_prompts) == 1
+    assert route_keys == ["laya"] and len(executor_prompts) == 3
     assert "Tiers:" not in executor_prompts[0]
 
 

@@ -1,4 +1,4 @@
-"""Tiered task runner: Jev routes the task, then the matching path runs it.
+"""Task runner: Jev selects effort, then every tier runs the same agent pipeline.
 
     # local Qwen (llama-server) for the models; Jev via OpenRouter if OPENROUTER_API_KEY is set
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=local_qwen())
@@ -6,19 +6,15 @@
     result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=openrouter())
     print(result.tier, result.answer)
 
-The tier is the effort level; its prompt opens the system prompt of every agent that runs:
-  easy         -> general_agent alone, a quick tool-using lookup
-  medium, hard -> the planned pipeline (dsh_py/orchestration/planned.py): the planner picks an agent per
-                  task from the catalog (activity / sleep / cardio / correlation / clinical / code / evidence),
-                  each runs on the engine core at that level, the planner decides the answer
-Every path writes into one RunState (dsh_py/state.py).
+The tier changes only the effort prompt, model role, and bounded resources. Easy, medium and hard
+all use the planned pipeline (dsh_py/orchestration/planned.py): plan, analysis, optional verification,
+then synthesis. Every run writes into one RunState (dsh_py/state.py).
 """
 
 from __future__ import annotations
 import asyncio
 import os
 import re
-import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +22,6 @@ from typing import Collection
 
 from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
-from dsh_py.engine.agent.subagent import final_assistant_output
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
@@ -44,7 +39,7 @@ from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
 )
 from dsh_py.orchestration.router import RouteDecision, Tier, classify_task
 from dsh_py.engine.session.log import SessionLog
-from dsh_py.state import Budget, NodeState, RunInput, RunState, timeout
+from dsh_py.state import Budget, RunInput, RunState
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
@@ -192,42 +187,20 @@ async def run_task(
             registry.register(definition)
         return registry
 
-    # 2a. Medium / hard: planner -> task DAG (agent chosen per task, run at this level) -> decision, all in `state`.
-    if tier in ("medium", "hard"):
-        await run_planned(
-            state,
-            level=tier,
-            session=session,
-            jev_api_key=jev_key,
-            planner_llm=role_llm(tier),
-            node_llm=role_llm("node"),
-            writer_llm=role_llm(tier),
-            make_registry=make_registry,
-            # Never send more concurrent requests than the backend serves (llama-server -np 1).
-            config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-        )
-        state.choice = _choice(state)
-        return TaskResult(state=state, session=session)
-
-    # 2b. Easy: general_agent alone, on the engine core at the easy level, logged into the run's session.
-    ns = state.nodes["answer"] = NodeState("answer", health_agents.GENERAL, bundle.question if bundle else task,
-                                           status="running", attempts=1, started_at=time.time())
-    sections = (health_prompts.MULTIPLE_CHOICE if bundle is not None and bundle.options else "", output_format,
-                state.input.clock)
-    try:
-        async with timeout(budget.remaining_seconds()):
-            res = await health_agents.run_agent(health_agents.GENERAL, "easy", model_input,
-                                                budget.wrap(role_llm("easy")), make_registry, *sections,
-                                                session=session)
-        if res.stop_reason == "error":   # e.g. budget exhausted, provider/auth error
-            state.failure = res.output
-    except TimeoutError:
-        state.failure = f"time budget exhausted ({budget.max_seconds:.0f}s)"
-    state.answer = final_assistant_output(session)
-    ns.tools = health_agents.tools_called(session.events)
-    ns.status, ns.finished_at = ("done" if state.ok else "failed"), time.time()
-    if not state.ok:
-        ns.problems = [state.failure or "empty answer"]
+    # 2. One state machine for every tier. Routing affects only effort prompt,
+    # model role, and bounded resources; it never selects a different flow.
+    await run_planned(
+        state,
+        level=tier,
+        session=session,
+        jev_api_key=jev_key,
+        planner_llm=role_llm(tier),
+        node_llm=role_llm("node"),
+        writer_llm=role_llm(tier),
+        make_registry=make_registry,
+        # Never send more concurrent requests than the backend serves (llama-server -np 1).
+        config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
+    )
     state.choice = _choice(state)
     return TaskResult(state=state, session=session)
 
