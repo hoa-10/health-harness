@@ -168,7 +168,8 @@ def parse_verification(reply: str, node_ids: set[str]) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"verification names unknown task ids: {unknown}")
     if status == "pass" and (issues or affected):
-        raise ValueError("a passing verification cannot contain issues or affected nodes")
+        # The verdict is authoritative: remarks attached to a pass are non-blocking notes, never repair targets.
+        return {"status": status, "issues": [], "notes": issues, "affected_nodes": [], "confidence": confidence}
     if status == "revise" and (not issues or not affected):
         raise ValueError("a revision must name at least one issue and affected node")
     return {"status": status, "issues": issues, "affected_nodes": list(dict.fromkeys(affected)),
