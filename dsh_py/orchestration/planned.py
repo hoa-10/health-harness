@@ -53,6 +53,17 @@ class RunConfig:
     max_seconds: float = 1200.0
     literature_search: bool = True  # False without internet: no evidence_agent (PubMed / Europe PMC)
     output_policy: bool = True      # False for benchmark scoring: release the writer's answer without judge/gates
+    # General loop components. Legacy behavior stays the default until the
+    # frozen ablation demonstrates that a component improves the harness.
+    reasoning_enabled: bool = False
+    verification_enabled: bool = False
+    max_verification_rounds: int = 1
+    semantic_repair_enabled: bool = False
+    provider_fallback_enabled: bool = True
+
+    def __post_init__(self) -> None:
+        if self.max_verification_rounds < 0:
+            raise ValueError("max_verification_rounds must be non-negative")
 
 
 class PipelineFailure(RuntimeError):

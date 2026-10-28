@@ -114,6 +114,11 @@ class Budget:
     max_seconds: float
     llm_calls: int = 0
     cost: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    reasoning_tokens: int = 0
+    cache_read_tokens: int = 0
     started: float = field(default_factory=time.monotonic)
 
     @property
@@ -123,13 +128,32 @@ class Budget:
     def remaining_seconds(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
 
+    @property
+    def usage(self) -> dict[str, int]:
+        """Run-level token totals in the provider-neutral usage vocabulary."""
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "total_tokens": self.total_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+        }
+
     def wrap(self, llm: LlmCallable) -> LlmCallable:
         async def counted(messages, tools, signal):
             if self.llm_calls >= self.max_llm_calls:
                 raise BudgetExceeded(f"LLM call budget exhausted ({self.max_llm_calls} calls)")
             self.llm_calls += 1
             response = await llm(messages, tools, signal)
-            self.cost += float((response.usage or {}).get("cost") or 0)
+            usage = response.usage or {}
+            self.cost += float(usage.get("cost") or 0)
+            input_tokens = int(usage.get("input_tokens") or 0)
+            output_tokens = int(usage.get("output_tokens") or 0)
+            self.input_tokens += input_tokens
+            self.output_tokens += output_tokens
+            self.total_tokens += int(usage.get("total_tokens") or input_tokens + output_tokens)
+            self.reasoning_tokens += int(usage.get("reasoning_tokens") or 0)
+            self.cache_read_tokens += int(usage.get("cache_read_tokens") or 0)
             return response
         for attribute in ("context_window", "max_output_tokens"):
             if hasattr(llm, attribute):

@@ -122,10 +122,11 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
     t = time.time()
     # Routing is always Jev -> Laya. `offline` disables literature retrieval,
     # never delegates tier selection to the executor model.
+    config = RunConfig(max_parallel=inner_parallel, literature_search=not offline,
+                       output_policy=False)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
                          use_jev=True,
-                         config=RunConfig(max_parallel=inner_parallel, literature_search=not offline,
-                                          output_policy=False))
+                         config=config)
     s = res.state
     failure_details = [s.failure or ""]
     failure_details.extend(problem for node in s.nodes.values() for problem in node.problems)
@@ -141,7 +142,12 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
             # the writer's pick when the output judge withheld the answer (scored separately, never as correct)
             "withheld_choice": parse_letter(s.withheld) if s.withheld else None,
             "warnings": s.warnings or None,
-            "seconds": round(time.time() - t, 1), "llm_calls": s.budget.llm_calls, "jev_cost": round(s.budget.cost, 6),
+            "seconds": round(time.time() - t, 1), "llm_calls": s.budget.llm_calls,
+            "usage": s.budget.usage, "jev_cost": round(s.budget.cost, 6),
+            "protocol": {
+                "reasoning": config.reasoning_enabled,
+                "verification": config.verification_enabled,
+            },
             "tools": [t for n in s.nodes.values() for t in n.tools],
             "plan": [(n["id"], n["agent"]) for n in s.plan.nodes] if s.plan.nodes else None,
             "nodes": [{"id": n.id, "agent": n.agent, "question": n.question[:300], "status": n.status,

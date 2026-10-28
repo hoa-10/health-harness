@@ -31,6 +31,13 @@ async def test_budget_aggregates_model_usage_tokens_across_calls():
     assert budget.reasoning_tokens == 5
     assert budget.cache_read_tokens == 30
     assert budget.cost == pytest.approx(0.03)
+    assert budget.usage == {
+        "input_tokens": 140,
+        "output_tokens": 30,
+        "total_tokens": 170,
+        "reasoning_tokens": 5,
+        "cache_read_tokens": 30,
+    }
 
 
 def test_run_config_exposes_independent_ablation_switches():
