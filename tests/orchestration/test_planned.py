@@ -109,6 +109,22 @@ def test_agent_problems_dashboard_rules():
         task("a", "code_agent"), task("d", "dashboard_agent", ["a"]), task("b", "code_agent", ["d"]))))
 
 
+def test_agent_problems_rejects_delegating_answer_selection_to_workers():
+    options = {
+        "A": "healthy active phenotype with no concerning pattern",
+        "B": "sedentary pattern with adverse metabolic findings",
+    }
+    by_label = parse_plan(json.dumps({"tasks": [task(
+        "a", "clinical_agent", must=["Decide between option A and option B"],
+    )]}), ha.AGENTS)
+    by_text = parse_plan(json.dumps({"tasks": [task(
+        "b", "clinical_agent", must=[options["B"]],
+    )]}), ha.AGENTS)
+
+    assert any("answer selection" in p for p in agent_problems(by_label, options=options))
+    assert any("answer selection" in p for p in agent_problems(by_text, options=options))
+
+
 async def test_run_dag_waits_for_parents_and_runs_siblings_in_parallel():
     nodes = parse_plan(json.dumps({"tasks": PLAN["tasks"][:3]}), ha.AGENTS)
     log: list[str] = []
