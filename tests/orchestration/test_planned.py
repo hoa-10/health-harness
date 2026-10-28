@@ -36,6 +36,15 @@ def task(id, agent, deps=(), must=("a checkable finding",)):
             "depends_on": list(deps), "must_report": list(must)}
 
 
+def reasoned_task(id, agent, deps=(), must=("a checkable finding",)):
+    value = task(id, agent, deps, must)
+    value.update({
+        "rationale": "This finding is required to distinguish the supported conclusions.",
+        "success_check": "The conclusion cites direct evidence with its scope and coverage.",
+    })
+    return value
+
+
 # The planner chose two specialists, one code_agent worker and a dashboard.
 PLAN = {"tasks": [
     task("steps", "activity_agent", must=["mean daily steps"]),
@@ -67,6 +76,13 @@ def test_parse_plan_reads_agent_and_defaults_to_code_agent():
         ("steps", "activity_agent"), ("heart", "cardio_agent"), ("link", "code_agent"), ("board", "dashboard_agent")]
     no_agent = {"tasks": [{k: v for k, v in task("x", "code_agent").items() if k != "agent"}]}
     assert parse_plan(json.dumps(no_agent), ha.AGENTS)[0].agent == "code_agent"
+
+
+def test_parse_plan_preserves_reasoning_contract_without_exposing_chain_of_thought():
+    node = parse_plan(json.dumps({"tasks": [reasoned_task("heart", "cardio_agent")]}), ha.AGENTS)[0]
+
+    assert node.rationale.startswith("This finding")
+    assert node.success_check.startswith("The conclusion")
 
 
 def test_parse_plan_collects_every_problem_including_unknown_agent():
@@ -223,6 +239,23 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     assert "61.4 bpm" in res.nodes["heart"].conclusion
     assert stages(session) == ["plan/created"] + ["node/attempt"] * 4 + ["merge", "output/judged", "done"]
     assert res.budget.llm_calls == 6
+
+
+async def test_reasoning_flag_requires_a_rationale_and_success_check_then_forwards_them(tmp_path, monkeypatch):
+    reasoned = {"tasks": [reasoned_task("heart", "cardio_agent")]}
+    cfg = RunConfig(max_parallel=1, reasoning_enabled=True)
+    res, session, seen = await run({
+        "planner": [json.dumps(ONE), json.dumps(reasoned)],
+        "node": [node_reply(61.4)],
+        "writer": ["Resting HR averaged 61.4 bpm."],
+    }, tmp_path, monkeypatch, config=cfg)
+
+    assert res.ok
+    assert "rationale is required" in calls(seen, "planner")[1][0]
+    worker_input = calls(seen, "node")[0][0]
+    assert "WHY THIS TASK MATTERS:" in worker_input
+    assert "SUCCESS CHECK:" in worker_input
+    assert "reasoning/contract" in stages(session)
 
 
 async def test_invalid_dashboard_retried_then_dropped_without_failing_the_answer(tmp_path, monkeypatch):
