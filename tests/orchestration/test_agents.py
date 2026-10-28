@@ -66,6 +66,8 @@ def test_worker_reply_status_is_derived_from_its_missing_lines():
     assert partial["report"] == "Mean daily steps: 8000."
     assert ha.parse_worker_reply("- Missing: steps - no records")["status"] == "unavailable"
     assert ha.parse_worker_reply("Chart drawn.\nArtifact: work/n/steps.png")["artifacts"] == ["work/n/steps.png"]
+    assert ha.parse_worker_reply("Analysis complete.\nArtifact: none")["artifacts"] == []
+    assert ha.parse_worker_reply("Analysis complete.\nArtifacts: N/A")["artifacts"] == []
     with pytest.raises(ValueError, match="empty reply"):
         ha.parse_worker_reply("  \n ")
 
