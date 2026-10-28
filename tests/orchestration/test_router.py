@@ -220,6 +220,17 @@ def test_nine_router_auto_route_assigns_models_by_agent_role(monkeypatch):
     }
 
 
+def test_nine_router_pinned_mode_uses_one_explicit_model_per_role(monkeypatch):
+    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "pinned")
+    for role in ROLES:
+        monkeypatch.setenv(f"NINEROUTER_{role.upper()}_MODEL", f"provider/{role}")
+
+    provider = nine_router()
+
+    assert provider.models == {role: f"provider/{role}" for role in ROLES}
+    assert provider.model_chains == {role: (f"provider/{role}",) for role in ROLES}
+
+
 def test_nine_router_auto_route_allows_per_role_override(monkeypatch):
     monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
     monkeypatch.setenv("NINEROUTER_HARD_MODEL", "ag/custom-hard")
