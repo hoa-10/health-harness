@@ -6,7 +6,7 @@ import json
 import pytest
 
 from dsh_py.orchestration import agents as ha
-from dsh_py.prompts import LEVELS, MULTIPLE_CHOICE, ROLE, SPECIALIST_METHOD
+from dsh_py.prompts import DECIDE, LEVELS, MULTIPLE_CHOICE, ROLE, SPECIALIST_METHOD
 from dsh_py.orchestration.dag import DEFAULT_CONCLUSION
 
 
@@ -46,9 +46,11 @@ def test_prompts_require_numeric_reasoning_instead_of_calibrated_labels():
     assert "match_label_to_option" not in combined
     assert "option_screen" not in combined
     assert "answer with its label" not in combined
+    assert "label from the given list" not in combined
     assert "tool's label" not in combined
     assert "judgement your tools return" not in combined
     assert "interpret the numeric" in combined
+    assert not DECIDE.rstrip().endswith("thử")
 
 
 def test_each_effort_level_requests_independent_tools_in_one_batch():
