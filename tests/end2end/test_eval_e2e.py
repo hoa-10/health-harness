@@ -15,6 +15,7 @@ from eval.end2end.eval_e2e import (
     run_with_workers,
     validate_parallelism,
 )
+from eval.end2end.run_ablation import controlled_environment
 
 
 @pytest.mark.parametrize("name,reasoning,verification,repair", [
@@ -81,6 +82,24 @@ def test_pending_jobs_can_rerun_only_saved_failures():
     assert [(row["id"], mode) for row, mode in pending_jobs(sample, modes, done, True)] == [
         ("q1", "harness"),
     ]
+
+
+def test_pending_jobs_reruns_a_result_from_the_wrong_model():
+    sample = [{"id": "q1"}]
+    done = {("q1", "harness"): {"choice": "A", "actual_provider": "9router",
+                                  "actual_model": "fallback-model"}}
+
+    assert pending_jobs(sample, ["harness"], done, provider="9router", model="fixed-model") == [
+        (sample[0], "harness"),
+    ]
+
+
+def test_strong_ablation_environment_pins_model_and_disables_model_chain():
+    env = controlled_environment({}, provider="9router", temperature="0", model="gh/gpt-4.1")
+
+    assert env["NINEROUTER_ROUTE_MODE"] == "fixed"
+    assert env["NINEROUTER_MODEL"] == env["E2E_REQUIRE_MODEL"] == "gh/gpt-4.1"
+    assert env["E2E_TEMPERATURE"] == "0"
 
 
 def test_pending_jobs_reruns_answers_from_another_backend_or_a_dropped_connection():
