@@ -70,7 +70,11 @@ class PipelineFailure(RuntimeError):
     pass
 
 
-def agent_problems(nodes: list[TaskNode], unrecorded: frozenset[str] = frozenset()) -> list[str]:
+def agent_problems(
+    nodes: list[TaskNode],
+    unrecorded: frozenset[str] = frozenset(),
+    options: dict[str, str] | None = None,
+) -> list[str]:
     """Plan rules that come from what the agents can do (beyond DAG structure).
     `unrecorded`: metrics the request asks about that have no window records."""
     problems: list[str] = []
@@ -81,6 +85,25 @@ def agent_problems(nodes: list[TaskNode], unrecorded: frozenset[str] = frozenset
         if not n.depends_on:
             problems.append(f"task {n.id!r}: {ha.DASHBOARD} must depend on the tasks whose findings it displays")
     for n in nodes:
+        contract = " ".join((n.question, n.instructions, n.conclude_as, *n.must_report))
+        normalized_contract = re.sub(r"\s+", " ", contract).strip().casefold()
+        labels = sorted((str(label) for label in (options or {})), key=len, reverse=True)
+        label_pattern = "|".join(re.escape(label) for label in labels)
+        names_an_answer = bool(label_pattern and re.search(
+            rf"\b(?:option|answer|choice)\s*[:#-]?\s*(?:{label_pattern})\b",
+            contract,
+            re.I,
+        ))
+        repeats_an_answer = any(
+            len(normalized := re.sub(r"\s+", " ", str(text)).strip().casefold()) >= 12
+            and normalized in normalized_contract
+            for text in (options or {}).values()
+        )
+        if names_an_answer or repeats_an_answer:
+            problems.append(
+                f"task {n.id!r}: answer selection belongs to the final synthesizer; "
+                "ask the worker for a neutral finding without option labels or answer text"
+            )
         if any(d in {x.id for x in dashboards} for d in n.depends_on):
             problems.append(f"task {n.id!r} depends on a {ha.DASHBOARD} task, which produces no findings")
         if n.agent in ha.SPECIALISTS and (hit := unrecorded & set(mentioned_metrics(
@@ -332,7 +355,7 @@ async def run_planned(
 
     def validate_plan(text: str) -> list[TaskNode]:
         nodes = parse_plan(text, ha.plannable(cfg.literature_search), max_tasks=max_tasks)
-        problems = agent_problems(nodes, unrecorded)
+        problems = agent_problems(nodes, unrecorded, options)
         if cfg.reasoning_enabled:
             for node in nodes:
                 if not node.rationale:
