@@ -447,8 +447,8 @@ def test_deterministic_output_gate_blocks_diagnosis_and_prescription_without_a_j
     assert deterministic_output_problems("Resting heart rate averaged 61.4 bpm.", allowed) == []
 
 
-@pytest.mark.parametrize("tier", ["medium", "hard"])
-async def test_runner_medium_and_hard_use_the_planned_pipeline(tier, tmp_path, monkeypatch):
+@pytest.mark.parametrize("tier", ["easy", "medium", "hard"])
+async def test_every_tier_uses_the_same_planned_pipeline(tier, tmp_path, monkeypatch):
     seen: list = []
     llm = scripted({"planner": [json.dumps(ONE)], "node": [node_reply(61.4)],
                     "writer": ["Resting HR averaged 61.4 bpm."]}, seen)
