@@ -191,6 +191,7 @@ def _text(value: Any, field_name: str) -> str:
 _MISSING = re.compile(r"^\s*[-*]?\s*\**missing\**\s*:\s*(.*)$", re.I)
 _ARTIFACT = re.compile(r"^\s*[-*]?\s*\**artifacts?\**\s*:\s*(\S+)\s*$", re.I)
 _SECTION = re.compile(r"^\s*[-*#]*\s*\**(conclusion|evidence)\**\s*:\s*(.*)$", re.I)
+_EMPTY_VALUE = re.compile(r"^\s*(none|nothing|n/a|-|—)(\W|$)", re.I)
 
 
 def parse_worker_reply(reply: str) -> dict[str, Any]:
@@ -211,7 +212,9 @@ def parse_worker_reply(reply: str) -> dict[str, Any]:
                 missing.append(item)
             current = None
         elif m := _ARTIFACT.match(line):
-            artifacts.append(m.group(1))
+            item = m.group(1)
+            if not _EMPTY_VALUE.match(item):
+                artifacts.append(item)
             current = None
         elif m := _SECTION.match(line):
             current = m.group(1).lower()
