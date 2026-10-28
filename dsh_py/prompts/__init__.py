@@ -72,6 +72,7 @@ def clock_note(now: datetime | None = None) -> str:
 PLANNER = Template(load("hard/planner"))    # $agents, $max_tasks, $reasoning, $evidence
 NODE = Template(load("hard/node"))          # $node_id
 DECIDE = load("hard/decide")                # the planner deciding the final answer from the tasks' conclusions
+VERIFY = load("hard/verify")                # fresh-context evidence-ledger review
 
 # $evidence in PLANNER when literature search is on
 PLANNER_EVIDENCE = (

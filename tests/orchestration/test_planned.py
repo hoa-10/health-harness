@@ -19,6 +19,7 @@ from dsh_py.orchestration.planned import (
     agent_problems,
     check_node_reply,
     deterministic_output_problems,
+    parse_verification,
     run_planned,
     unsupported_numbers,
 )
@@ -140,6 +141,15 @@ def test_check_node_reply(tmp_path):
     assert any("does not exist" in p for p in check_node_reply(reply, tmp_path)[1])
     parsed, problems = check_node_reply(node_reply(60), tmp_path)
     assert problems == [] and "60 bpm" in parsed["report"] and parsed["missing"] == []
+
+
+def test_verification_record_rejects_unknown_nodes_and_inconsistent_pass():
+    with pytest.raises(ValueError, match="unknown task"):
+        parse_verification(json.dumps({"status": "revise", "issues": ["x"],
+                                       "affected_nodes": ["ghost"], "confidence": "low"}), {"heart"})
+    with pytest.raises(ValueError, match="passing verification"):
+        parse_verification(json.dumps({"status": "pass", "issues": ["x"],
+                                       "affected_nodes": [], "confidence": "high"}), {"heart"})
 
 
 # --- full pipeline ----------------------------------------------------------
@@ -272,7 +282,7 @@ async def test_verification_flag_runs_fresh_evidence_check_before_synthesis(tmp_
 
     assert res.ok and res.verifications[-1]["status"] == "pass"
     assert stages(session).index("verification/reviewed") < stages(session).index("output/judged")
-    assert "Resting HR averaged 61.4 bpm" in calls(seen, "verifier")[0][0]
+    assert "61.4 bpm" in calls(seen, "verifier")[0][0]
     assert hp.VERIFY in calls(seen, "verifier")[0][1]
 
 

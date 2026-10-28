@@ -176,6 +176,7 @@ class RunState:
     withheld: str = ""             # the decision's answer when the output judge held it back
     dashboard: dict[str, Any] | None = None
     judges: list[dict[str, Any]] = field(default_factory=list)   # output reviews: scores, problems
+    verifications: list[dict[str, Any]] = field(default_factory=list)  # fresh-context evidence reviews
     warnings: list[str] = field(default_factory=list)            # judge doubts on the released answer
     failure: str | None = None
 

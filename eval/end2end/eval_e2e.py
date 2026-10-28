@@ -170,7 +170,9 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
             "protocol": {
                 "reasoning": config.reasoning_enabled,
                 "verification": config.verification_enabled,
+                "semantic_repair": config.semantic_repair_enabled,
             },
+            "verifications": s.verifications or None,
             "tools": [t for n in s.nodes.values() for t in n.tools],
             "plan": [(n["id"], n["agent"]) for n in s.plan.nodes] if s.plan.nodes else None,
             "nodes": [{"id": n.id, "agent": n.agent, "question": n.question[:300], "status": n.status,

@@ -16,6 +16,7 @@ also traced as a `pipeline/step` event.
 """
 
 from __future__ import annotations
+import asyncio
 import json
 import re
 import time
@@ -149,6 +150,32 @@ def check_node_reply(reply: str, workspace: Path) -> tuple[dict[str, Any] | None
     return obj, problems
 
 
+def parse_verification(reply: str, node_ids: set[str]) -> dict[str, Any]:
+    """Validate the verifier's compact public decision record."""
+    obj = ha.last_json_object(reply, "status")
+    status = obj.get("status")
+    confidence = obj.get("confidence")
+    issues = obj.get("issues")
+    affected = obj.get("affected_nodes")
+    if status not in {"pass", "revise", "insufficient"}:
+        raise ValueError("verification status must be pass, revise, or insufficient")
+    if confidence not in {"low", "medium", "high"}:
+        raise ValueError("verification confidence must be low, medium, or high")
+    if not isinstance(issues, list) or len(issues) > 3 or not all(isinstance(x, str) and x.strip() for x in issues):
+        raise ValueError("verification issues must be a list of at most three non-empty strings")
+    if not isinstance(affected, list) or not all(isinstance(x, str) for x in affected):
+        raise ValueError("verification affected_nodes must be a list of task ids")
+    unknown = sorted(set(affected) - node_ids)
+    if unknown:
+        raise ValueError(f"verification names unknown task ids: {unknown}")
+    if status == "pass" and (issues or affected):
+        raise ValueError("a passing verification cannot contain issues or affected nodes")
+    if status == "revise" and (not issues or not affected):
+        raise ValueError("a revision must name at least one issue and affected node")
+    return {"status": status, "issues": issues, "affected_nodes": list(dict.fromkeys(affected)),
+            "confidence": confidence}
+
+
 # Number tokens like 8432, 8,432, 8.432, 72.5, 72,5, -3
 _NUM = re.compile(r"(?<![\w.,/])[-−]?\d+(?:[.,]\d+)*")
 
@@ -248,6 +275,7 @@ async def run_planned(
     node_llm: LlmCallable,
     writer_llm: LlmCallable,
     make_registry: ha.MakeRegistry,     # (tools, node id or None, permitted metrics) -> registry, sandboxed per node
+    verifier_llm: LlmCallable | None = None,
     config: RunConfig | None = None,
     evidence_cache: EvidenceCache | None = None,
     evidence_http: Any = None,          # an httpx.AsyncClient for the evidence sources (tests inject one)
@@ -257,7 +285,10 @@ async def run_planned(
     cfg = config or RunConfig()
     max_tasks = LEVEL_TASKS[level]
     budget = state.budget
-    planner_llm, node_llm, writer_llm = (budget.wrap(x) for x in (planner_llm, node_llm, writer_llm))
+    raw_verifier_llm = verifier_llm or writer_llm
+    planner_llm, node_llm, writer_llm, verifier_llm = (
+        budget.wrap(x) for x in (planner_llm, node_llm, writer_llm, raw_verifier_llm)
+    )
     task, clock = state.input.model_input, state.input.clock   # raw daily lines stay behind the tools
     request = f"{task}\n\n{clock}"
     bundle = state.input.data
@@ -269,6 +300,7 @@ async def run_planned(
     # data. Kept here, not in the state: the state keeps each task's conclusion.
     tool_texts: dict[str, list[str]] = {}
     tool_rows: dict[str, list[dict[str, Any]]] = {}
+    repair_feedback: dict[str, list[str]] = {}
 
     def trace(stage: str, **data: Any) -> None:
         session.append("pipeline/step", {"stage": stage, "data": json.loads(json.dumps(data, default=str))})
@@ -386,6 +418,9 @@ async def run_planned(
         if node.agent == ha.EVIDENCE:
             return await run_evidence(node, ns)
         message = task_message(node, request, parents)
+        if feedback := repair_feedback.get(node.id):
+            message += "\n\nVERIFICATION FEEDBACK:\n" + "\n".join(f"- {issue}" for issue in feedback)
+            message += "\nRepair only these issues, recompute when needed, and return the full conclusion contract."
         prompt, parsed = message, None
         for attempt in range(1, cfg.max_node_attempts + 1):
             ns.attempts = attempt
@@ -447,17 +482,67 @@ async def run_planned(
 
             await run_dag(nodes, run_node, cfg.max_parallel)
 
-            # 3. What the decision reads: each task's conclusion (or what it could not deliver) and verified evidence.
-            done = list(state.nodes.values())
-            verified = {ns.id: ns.evidence for ns in done if ns.evidence and ns.evidence["status"] == "verified"}
-            artifacts = sorted({a for ns in done for a in ns.artifacts})
-            state.dashboard = next((ns.dashboard for ns in done if ns.dashboard), None)
-            trace("merge", concluded=[ns.id for ns in done if ns.conclusion], failed_tasks=[ns.id for ns in done if not ns.ok],
-                  artifacts=artifacts, dashboard=state.dashboard is not None)
-            if not any(ns.conclusion for ns in done) and not verified:
-                raise PipelineFailure("no task produced any conclusion or verified evidence")
-            blocks = "\n\n".join(conclusion_block(state.nodes[n.id]) for n in nodes if n.agent != ha.DASHBOARD)
-            evidence_json = json.dumps(verified, ensure_ascii=False, indent=1)
+            # 3. Build the evidence ledger. Verification may repair affected workers,
+            # then rebuild exactly the same ledger before synthesis.
+            def merge() -> tuple[list[NodeState], dict[str, Any], list[str], str, str]:
+                done = list(state.nodes.values())
+                verified = {ns.id: ns.evidence for ns in done
+                            if ns.evidence and ns.evidence["status"] == "verified"}
+                artifacts = sorted({a for ns in done for a in ns.artifacts})
+                state.dashboard = next((ns.dashboard for ns in done if ns.dashboard), None)
+                trace("merge", concluded=[ns.id for ns in done if ns.conclusion],
+                      failed_tasks=[ns.id for ns in done if not ns.ok], artifacts=artifacts,
+                      dashboard=state.dashboard is not None)
+                if not any(ns.conclusion for ns in done) and not verified:
+                    raise PipelineFailure("no task produced any conclusion or verified evidence")
+                blocks = "\n\n".join(
+                    conclusion_block(state.nodes[n.id]) for n in nodes if n.agent != ha.DASHBOARD
+                )
+                return done, verified, artifacts, blocks, json.dumps(verified, ensure_ascii=False, indent=1)
+
+            done, verified, artifacts, blocks, evidence_json = merge()
+
+            if cfg.verification_enabled:
+                node_by_id = {node.id: node for node in nodes}
+                for round_index in range(cfg.max_verification_rounds + 1):
+                    verifier_prompt = ha.system_prompt(level, hp.VERIFY)
+                    verifier_input = (
+                        "User request:\n" + request
+                        + "\n\nTask contracts:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
+                        + "\n\nCompleted evidence ledger:\n" + blocks
+                        + ("\n\nVerified literature:\n" + evidence_json if verified else "")
+                    )
+                    review_result = await run_subagent(verifier_input, verifier_llm, system_prompt=verifier_prompt)
+                    try:
+                        if review_result.stop_reason != "completed":
+                            raise ValueError(f"verifier stopped: {review_result.stop_reason}")
+                        review = parse_verification(review_result.output, set(node_by_id))
+                    except ValueError as error:
+                        review = {"status": "insufficient", "issues": [f"verifier output invalid: {error}"],
+                                  "affected_nodes": [], "confidence": "low"}
+                    review["round"] = round_index
+                    state.verifications.append(review)
+                    trace("verification/reviewed", **review)
+                    if review["status"] != "revise":
+                        break
+                    if not cfg.semantic_repair_enabled or round_index >= cfg.max_verification_rounds:
+                        break
+                    repairable = [node_by_id[node_id] for node_id in review["affected_nodes"]
+                                  if node_by_id[node_id].agent not in {ha.DASHBOARD, ha.EVIDENCE}]
+                    if not repairable:
+                        break
+                    for node in repairable:
+                        repair_feedback[node.id] = review["issues"]
+                    trace("verification/repair", round=round_index + 1,
+                          nodes=[node.id for node in repairable], issues=review["issues"])
+                    repair_sem = asyncio.Semaphore(cfg.max_parallel)
+
+                    async def repair_node(node: TaskNode) -> NodeState:
+                        async with repair_sem:
+                            return await run_node(node, [state.nodes[parent] for parent in node.depends_on])
+
+                    await asyncio.gather(*(repair_node(node) for node in repairable))
+                    done, verified, artifacts, blocks, evidence_json = merge()
 
             # 4. Decision: a fresh writer session receives only validated inputs.
             #    It never inherits the planner's "reply with a plan" system contract.
@@ -490,6 +575,9 @@ async def run_planned(
                 + (f"\n\nLiterature evidence (verified; keep each [id] citation when you use it):\n{evidence_json}"
                    if verified else "")
                 + (f"\n\nArtifacts: {', '.join(artifacts)}" if artifacts else "")
+                + ("\n\nIndependent verification record:\n"
+                   + json.dumps(state.verifications[-1], ensure_ascii=False)
+                   if state.verifications else "")
             )
             # Numbers must come from the conclusions, the tasks' tool results, the evidence, the options or the
             # supplied reference blocks (profile, blood panel, cohort percentiles). Only a parsed wearable input
