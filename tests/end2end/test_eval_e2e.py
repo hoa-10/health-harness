@@ -1,9 +1,11 @@
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from eval.end2end.eval_e2e import (
+    backend_trace,
     format_progress,
     is_provider_exhaustion,
     pending_jobs,
@@ -11,6 +13,21 @@ from eval.end2end.eval_e2e import (
     run_with_workers,
     validate_parallelism,
 )
+
+
+def test_backend_trace_records_actual_successful_fallback_model():
+    session = SimpleNamespace(events=[
+        SimpleNamespace(type="llm/attempt", role="hard", provider="9router", model="remote",
+                        outcome="failure", reason="HTTP 429", elapsed_ms=10.0),
+        SimpleNamespace(type="llm/attempt", role="hard", provider="local-qwen", model="qwen-9b",
+                        outcome="success", reason=None, elapsed_ms=20.0),
+    ])
+
+    trace, actual = backend_trace(session)
+
+    assert actual == {"provider": "local-qwen", "model": "qwen-9b"}
+    assert trace[0]["reason"] == "HTTP 429"
+    assert trace[1]["outcome"] == "success"
 
 
 @pytest.mark.parametrize("message", [
