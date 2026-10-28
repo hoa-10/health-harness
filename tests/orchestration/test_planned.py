@@ -145,6 +145,8 @@ def test_check_node_reply(tmp_path):
 # --- full pipeline ----------------------------------------------------------
 
 def role_of(system: str) -> str:
+    if "You are the verifier" in system:
+        return "verifier"
     if "All tasks of the validated plan have finished" in system:
         return "writer"
     if "You are the planner" in system:
@@ -256,6 +258,42 @@ async def test_reasoning_flag_requires_a_rationale_and_success_check_then_forwar
     assert "WHY THIS TASK MATTERS:" in worker_input
     assert "SUCCESS CHECK:" in worker_input
     assert "reasoning/contract" in stages(session)
+
+
+async def test_verification_flag_runs_fresh_evidence_check_before_synthesis(tmp_path, monkeypatch):
+    cfg = RunConfig(max_parallel=1, verification_enabled=True, max_verification_rounds=0)
+    res, session, seen = await run({
+        "planner": [json.dumps(ONE)],
+        "node": [node_reply(61.4)],
+        "verifier": [json.dumps({"status": "pass", "issues": [], "affected_nodes": [],
+                                  "confidence": "high"})],
+        "writer": ["Resting HR averaged 61.4 bpm."],
+    }, tmp_path, monkeypatch, config=cfg)
+
+    assert res.ok and res.verifications[-1]["status"] == "pass"
+    assert stages(session).index("verification/reviewed") < stages(session).index("output/judged")
+    assert "Resting HR averaged 61.4 bpm" in calls(seen, "verifier")[0][0]
+    assert hp.VERIFY in calls(seen, "verifier")[0][1]
+
+
+async def test_verification_can_repair_only_the_affected_worker_before_synthesis(tmp_path, monkeypatch):
+    cfg = RunConfig(max_parallel=1, verification_enabled=True, semantic_repair_enabled=True,
+                    max_verification_rounds=1)
+    res, session, seen = await run({
+        "planner": [json.dumps(ONE)],
+        "node": [node_reply(61.4), node_reply(62.0)],
+        "verifier": [
+            json.dumps({"status": "revise", "issues": ["scope is not demonstrated"],
+                        "affected_nodes": ["heart"], "confidence": "low"}),
+            json.dumps({"status": "pass", "issues": [], "affected_nodes": [], "confidence": "high"}),
+        ],
+        "writer": ["Resting HR averaged 62.0 bpm."],
+    }, tmp_path, monkeypatch, config=cfg)
+
+    assert res.ok and [v["status"] for v in res.verifications] == ["revise", "pass"]
+    assert len(calls(seen, "node")) == 2 and "VERIFICATION FEEDBACK" in calls(seen, "node")[1][0]
+    assert "62.0 bpm" in calls(seen, "writer")[0][0]
+    assert stages(session).count("verification/repair") == 1
 
 
 async def test_invalid_dashboard_retried_then_dropped_without_failing_the_answer(tmp_path, monkeypatch):
