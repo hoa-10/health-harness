@@ -1,0 +1,367 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from scripts import run_sdk_agents as runner
+
+
+SAMPLE = """=== USER PROFILE ===
+age: 45, sex: F
+=== SENSOR DATA ===
+2025-01-01: Steps=1000, RHR=70
+2025-01-02: Steps=2000, RHR=65
+2025-01-03: Steps=3000, RHR=60
+=== QUESTION ===
+Which statement is best supported?
+=== OPTIONS ===
+A. Steps rose.
+B. Steps fell.
+"""
+
+
+def test_public_item_never_contains_gold_answer():
+    row = {"id": "q1", "question": SAMPLE, "answer": "A", "category": "trend_shape"}
+    public = runner.public_item(row)
+    assert "answer" not in public
+    assert "A. Steps rose." in runner.build_prompt(public, runner.compact_question(SAMPLE))
+    assert "gold" not in runner.build_prompt(public, runner.compact_question(SAMPLE)).lower()
+
+
+def test_toolbox_wraps_existing_deterministic_wearable_analysis():
+    tools = runner.WearableToolbox.from_question(SAMPLE)
+    inspected = tools.inspect_data()
+    stats = tools.analyze_metric("steps", "summary")
+    trend = tools.analyze_metric("steps", "trend")
+    assert inspected["status"] == "success"
+    assert inspected["data"]["metrics"]["steps"]["records"] == 3
+    assert stats["data"]["n"] == 3
+    assert trend["status"] == "success"
+
+
+def _nested_keys(value):
+    if isinstance(value, dict):
+        return set(value) | {key for child in value.values() for key in _nested_keys(child)}
+    if isinstance(value, list):
+        return {key for child in value for key in _nested_keys(child)}
+    return set()
+
+
+def test_toolbox_exposes_only_neutral_calculation_tools():
+    toolbox = runner.WearableToolbox.from_question(SAMPLE)
+    assert [tool.__name__ for tool in toolbox.callables()] == [
+        "inspect_data",
+        "analyze_metric",
+        "analyze_relationship",
+    ]
+    assert not hasattr(toolbox, "assess_health")
+    assert not hasattr(toolbox, "match_option")
+
+
+def test_analysis_tools_remove_preinterpreted_labels_and_descriptions():
+    metric_result = runner.WearableToolbox.from_question(SAMPLE).analyze_metric("steps", "trend")
+    relationship_result = runner.WearableToolbox.from_question(SAMPLE).analyze_relationship(
+        "correlation", "steps", "rhr"
+    )
+    forbidden = {"label", "description", "expected_pattern_from_blood", "recommended_option"}
+    assert not (_nested_keys(metric_result) & forbidden)
+    assert not (_nested_keys(relationship_result) & forbidden)
+
+
+def test_parse_answer_accepts_concise_output_and_rejects_ambiguity():
+    ten_options = dict.fromkeys("ABCDEFGHIJ", "choice")
+    assert runner.parse_answer("ANSWER: B", {"A": "x", "B": "y"}) == "B"
+    assert runner.parse_answer("B", {"A": "x", "B": "y"}) == "B"
+    assert runner.parse_answer("Reasoning mentioned J.\nAnswer: **B**", ten_options) == "B"
+    with pytest.raises(ValueError, match="exactly one"):
+        runner.parse_answer("A or B", {"A": "x", "B": "y"})
+    with pytest.raises(ValueError, match="exactly one"):
+        runner.parse_answer("Reasoning mentioned B and J but omitted the final line.", ten_options)
+
+
+@pytest.mark.asyncio
+async def test_codex_turn_is_explicitly_interrupted_on_timeout():
+    class SlowHandle:
+        interrupted = False
+
+        async def run(self):
+            await asyncio.sleep(10)
+
+        async def interrupt(self):
+            self.interrupted = True
+
+    class Thread:
+        def __init__(self):
+            self.handle = SlowHandle()
+
+        async def turn(self, prompt, **kwargs):
+            assert prompt == "question"
+            assert kwargs["sandbox"] == "read-only"
+            return self.handle
+
+    thread = Thread()
+    with pytest.raises(TimeoutError):
+        await runner._run_codex_turn(thread, "question", "read-only", timeout_seconds=0.01)
+    assert thread.handle.interrupted is True
+
+
+def test_result_record_scores_without_putting_answer_in_model_input():
+    row = {"id": "q1", "question": SAMPLE, "answer": "A", "category": "trend_shape"}
+    record = runner.make_result(row, "codex_sdk", "ANSWER: A", 1.5, usage={"input_tokens": 10})
+    assert record["predicted_answer"] == "A"
+    assert record["gold_answer"] == "A"
+    assert record["correct"] is True
+
+
+def test_resume_keys_only_skip_successful_rows(tmp_path):
+    path = tmp_path / "results.jsonl"
+    path.write_text(
+        json.dumps({
+            "question_id": "q1",
+            "sdk": "codex_sdk",
+            "status": "success",
+            "protocol": runner.BENCHMARK_PROTOCOL,
+        }) + "\n"
+        + json.dumps({"question_id": "q2", "sdk": "codex_sdk", "status": "success"}) + "\n"
+        + json.dumps({
+            "question_id": "q1",
+            "sdk": "antigravity_sdk",
+            "status": "error",
+            "protocol": runner.BENCHMARK_PROTOCOL,
+        }) + "\n",
+        encoding="utf-8",
+    )
+    assert runner.completed_keys(path) == {("q1", "codex_sdk")}
+
+
+def test_default_configuration_targets_full_wearableqa_benchmark():
+    assert runner.QUESTIONS_FILE.name == "wearableqa_test.parquet"
+    assert runner.SDKS == ("codex_sdk", "antigravity_sdk")
+    assert runner.LIMIT is None
+    assert runner.ITEM_TIMEOUT_SECONDS == 180
+    assert runner.MCP_TOOL_TIMEOUT_SECONDS == 30
+    assert runner.MAX_TOOL_CALLS == 2
+    assert runner.MAX_ITEM_ATTEMPTS == 2
+    assert runner.BENCHMARK_PROTOCOL == "neutral_tools_v2"
+    assert runner.RUNNER_VERSION == "sdk-resilient-context-v3"
+    assert runner.OUTPUT_FILE.name == "sdk_agents_neutral_comparison.jsonl"
+
+
+def test_prompt_contains_fixed_loop_limits():
+    prompt = runner.build_prompt({"id": "q1", "question": SAMPLE}, runner.compact_question(SAMPLE))
+    assert "at most 2 tool calls" in prompt
+    assert "Never repeat" in prompt
+
+
+def test_toolbox_hard_limits_calls_and_repeated_arguments():
+    toolbox = runner.WearableToolbox.from_question(SAMPLE)
+    inspect_data, analyze_metric, analyze_relationship = toolbox.callables()
+    assert inspect_data()["status"] == "success"
+    assert analyze_metric("steps", "summary")["status"] == "success"
+    blocked = analyze_relationship("correlation", "steps", "rhr")
+    assert blocked["status"] == "error"
+    assert "tool-call limit" in blocked["summary"]
+
+    duplicate_box = runner.WearableToolbox.from_question(SAMPLE)
+    inspect_again = duplicate_box.callables()[0]
+    assert inspect_again()["status"] == "success"
+    duplicate = inspect_again()
+    assert duplicate["status"] == "error"
+    assert "repeated tool call" in duplicate["summary"]
+
+
+def test_settings_accept_qwen_loopback_on_same_hpc_node(monkeypatch):
+    monkeypatch.setenv("QWEN_BASE_URL", "https://qwen.example.edu/v1")
+    monkeypatch.setenv("QWEN_MODEL", "Qwen3.8-27B-UD-Q4_K_XL")
+    assert runner.settings()[0] == "https://qwen.example.edu/v1"
+    assert runner.settings()[2] == "Qwen3.8-27B-UD-Q4_K_XL"
+
+    monkeypatch.setenv("QWEN_BASE_URL", "http://127.0.0.1:18080/v1")
+    assert runner.settings()[0] == "http://127.0.0.1:18080/v1"
+
+
+def test_settings_falls_back_to_existing_local_llm_variables(monkeypatch):
+    monkeypatch.delenv("QWEN_BASE_URL", raising=False)
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8080/v1")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "/models/Qwen3.8-27B-UD-Q4_K_XL.gguf")
+    base_url, _, model = runner.settings()
+    assert base_url == "http://127.0.0.1:8080/v1"
+    assert model.endswith("Qwen3.8-27B-UD-Q4_K_XL.gguf")
+
+
+def test_no_proxy_is_configured_for_llama_host(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "internal.example")
+    monkeypatch.delenv("no_proxy", raising=False)
+    runner.configure_no_proxy("http://127.0.0.1:8080/v1")
+    assert "127.0.0.1" in runner.os.environ["NO_PROXY"]
+    assert runner.os.environ["NO_PROXY"] == runner.os.environ["no_proxy"]
+
+
+def test_server_busy_reads_both_llama_cpp_slot_formats(monkeypatch):
+    import io
+    import json as _json
+
+    def opener_for(payload):
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class Opener:
+            def open(self, request, timeout):
+                return Resp(_json.dumps(payload).encode())
+        return lambda *a: Opener()
+
+    for payload, busy in (([{"is_processing": True}], True), ([{"is_processing": False}], False),
+                          ([{"state": 1}], True), ([{"state": 0}], False), ({"error": "disabled"}, None)):
+        monkeypatch.setattr(runner.urllib.request, "build_opener", opener_for(payload))
+        assert runner._server_busy("http://127.0.0.1:8080/v1", "k") is busy
+
+
+async def test_wait_until_idle_waits_out_an_abandoned_request(monkeypatch):
+    states = iter([True, True, False])
+    monkeypatch.setattr(runner, "_server_busy", lambda *a: next(states))
+    real_sleep = runner.asyncio.sleep
+    monkeypatch.setattr(runner.asyncio, "sleep", lambda s: real_sleep(0))
+    await runner.wait_until_idle("http://127.0.0.1:8080/v1", "k", limit=60)
+    assert next(states, "drained") == "drained"
+
+
+async def test_timeouts_are_skipped_without_stopping_the_run(monkeypatch, tmp_path):
+    """Each item times out; the run must go through all of them instead of stopping after 3."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rows = [{"id": f"q{i}", "question": SAMPLE, "answer": "A", "category": "c", "reasoning_group": "g"}
+            for i in range(5)]
+    data = tmp_path / "q.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), data)
+    monkeypatch.setattr(runner, "QUESTIONS_FILE", data)
+    monkeypatch.setattr(runner, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(runner, "OUTPUT_FILE", tmp_path / "out.jsonl")
+    monkeypatch.setattr(runner, "SUMMARY_FILE", tmp_path / "summary.json")
+    monkeypatch.setattr(runner, "CONTEXT_FILE", tmp_path / "ctx.json")
+    monkeypatch.setattr(runner, "load_env", lambda: None)
+    monkeypatch.setattr(runner, "endpoint_preflight", lambda *a: "qwen3.8-27b")
+    monkeypatch.setattr(runner, "sdk_preflight", lambda sdks: None)
+    monkeypatch.setattr(runner, "_server_busy", lambda *a: False)
+    monkeypatch.setattr(runner, "RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(runner, "SDKS", runner.SDKS)   # benchmark() rebinds these globals; restore after
+    monkeypatch.setattr(runner, "LIMIT", runner.LIMIT)
+    monkeypatch.setenv("BENCHMARK_SDKS", "codex_sdk")
+
+    calls = 0
+
+    async def slow(prompt, timeout=None):
+        nonlocal calls
+        calls += 1
+        raise TimeoutError("Codex turn exceeded 600s and was interrupted")
+
+    monkeypatch.setattr(runner, "run_codex", slow)
+    await runner.benchmark()
+    records = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 5 and all(record["status"] == "error" for record in records)
+    assert calls == 10
+    assert all(record["attempts"] == 2 and record["retryable"] is True for record in records)
+
+
+def test_wrapped_sdk_timeout_is_classified_as_retryable():
+    class InternalRpcError(RuntimeError):
+        pass
+
+    assert runner.is_retryable_error(
+        InternalRpcError("JSON-RPC -32603: upstream request timed out after 180 seconds")
+    )
+    assert runner.is_retryable_error(RuntimeError("connection reset by peer"))
+    assert runner.is_retryable_error(RuntimeError(
+        '{"error":{"type":"exceed_context_size_error",'
+        '"message":"request (32815 tokens) exceeds the available context size (32768 tokens)"}}'
+    ))
+    assert not runner.is_retryable_error(ValueError("expected exactly one answer, got B and J"))
+
+
+def test_codex_config_uses_real_llama_context_and_compacts_before_the_limit():
+    config = runner.build_codex_config("http://127.0.0.1:8080/v1")
+    assert config["model_context_window"] == 32768
+    assert config["model_auto_compact_token_limit"] == 20000
+    assert config["model_auto_compact_token_limit"] < config["model_context_window"]
+    assert config["model_providers"]["local_qwen_benchmark"]["base_url"].endswith("/v1")
+
+
+async def test_transient_failure_retries_same_question_then_records_success(monkeypatch, tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    data = tmp_path / "q.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"id": "q1", "question": SAMPLE, "answer": "A", "category": "c", "reasoning_group": "g"}
+    ]), data)
+    monkeypatch.setattr(runner, "QUESTIONS_FILE", data)
+    monkeypatch.setattr(runner, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(runner, "OUTPUT_FILE", tmp_path / "out.jsonl")
+    monkeypatch.setattr(runner, "SUMMARY_FILE", tmp_path / "summary.json")
+    monkeypatch.setattr(runner, "CONTEXT_FILE", tmp_path / "ctx.json")
+    monkeypatch.setattr(runner, "load_env", lambda: None)
+    monkeypatch.setattr(runner, "endpoint_preflight", lambda *a: "qwen3.8-27b")
+    monkeypatch.setattr(runner, "sdk_preflight", lambda sdks: None)
+    monkeypatch.setattr(runner, "_server_busy", lambda *a: False)
+    monkeypatch.setattr(runner, "RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(runner, "SDKS", runner.SDKS)
+    monkeypatch.setattr(runner, "LIMIT", runner.LIMIT)
+    monkeypatch.setenv("BENCHMARK_SDKS", "codex_sdk")
+    calls = 0
+
+    async def flaky(prompt, timeout=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("InternalRpcError: request timeout")
+        return "ANSWER: A", {"total_tokens": 12}
+
+    monkeypatch.setattr(runner, "run_codex", flaky)
+    await runner.benchmark()
+
+    records = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert calls == 2
+    assert len(records) == 1
+    assert records[0]["status"] == "success" and records[0]["attempts"] == 2
+
+
+async def test_nonretryable_item_errors_never_stop_remaining_questions(monkeypatch, tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    rows = [{"id": f"q{i}", "question": SAMPLE, "answer": "A", "category": "c", "reasoning_group": "g"}
+            for i in range(5)]
+    data = tmp_path / "q.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), data)
+    monkeypatch.setattr(runner, "QUESTIONS_FILE", data)
+    monkeypatch.setattr(runner, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(runner, "OUTPUT_FILE", tmp_path / "out.jsonl")
+    monkeypatch.setattr(runner, "SUMMARY_FILE", tmp_path / "summary.json")
+    monkeypatch.setattr(runner, "CONTEXT_FILE", tmp_path / "ctx.json")
+    monkeypatch.setattr(runner, "load_env", lambda: None)
+    monkeypatch.setattr(runner, "endpoint_preflight", lambda *a: "qwen3.8-27b")
+    monkeypatch.setattr(runner, "sdk_preflight", lambda sdks: None)
+    monkeypatch.setattr(runner, "_server_busy", lambda *a: False)
+    monkeypatch.setattr(runner, "SDKS", runner.SDKS)
+    monkeypatch.setattr(runner, "LIMIT", runner.LIMIT)
+    monkeypatch.setenv("BENCHMARK_SDKS", "codex_sdk")
+    calls = 0
+
+    async def invalid_answer(prompt, timeout=None):
+        nonlocal calls
+        calls += 1
+        return "B or J", None
+
+    monkeypatch.setattr(runner, "run_codex", invalid_answer)
+    await runner.benchmark()
+
+    records = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert calls == 5
+    assert len(records) == 5
+    assert all(record["status"] == "error" and record["attempts"] == 1 for record in records)

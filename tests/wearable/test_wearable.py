@@ -1,0 +1,243 @@
+"""Wearable data layer and tools (groups A-F) on synthetic WearableQA-style input,
+plus how the runner uses them (compact model input, routing text, tier tools, choice)."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+
+import pytest
+
+import dsh_py.runner as runner
+from dsh_py.engine.agent.loop import LlmResponse
+from dsh_py.llm import DeepSeekAdapter, openrouter
+from dsh_py.orchestration.router import RouteDecision
+from dsh_py.wearable import (
+    WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input, resolve_metric, routing_state,
+)
+from dsh_py.wearable import analysis as an
+from tests.fixtures import END, daily, make_input
+
+
+def bundle(series, **kw):
+    return parse_wearable_input(make_input(series, **kw))
+
+
+async def execute_definition(tool, arguments):
+    """Exercise a ToolDefinition according to its declared execution kind.
+
+    Most production calls go through ToolRegistry; this small helper keeps the
+    focused wearable tests able to assert the underlying calculation/error.
+    """
+    if tool.execution_kind == "thread":
+        value = await asyncio.to_thread(tool.execute, arguments, None)
+    else:
+        value = tool.execute(arguments, None)
+    return await value if inspect.isawaitable(value) else value
+
+
+def test_resolve_metric_maps_display_canonical_and_synonyms():
+    assert resolve_metric("Active Cal") == resolve_metric("active_burn") == resolve_metric("active calories") == "active_burn"
+    assert resolve_metric("Sleep(h)") == "sleep_duration" and resolve_metric("stress") == "avg_stress_level"
+    with pytest.raises(ValueError, match="unknown metric"):
+        resolve_metric("blood pressure")
+
+
+def test_parser_reads_every_section_and_splits_window_from_history():
+    b = bundle({"RHR": daily(60, lambda i: 60.0), "Active Cal": daily(40, lambda i: 300.0)})
+    assert b.end == END and len(b.window("rhr")) == 28 and len(b.history_values("rhr")) == 32
+    assert b.profile["age"] == 45 and b.blood["glu"] == 92.0 and b.cohort["steps"]["p50"] == 8100.0
+    assert set(b.options) == {"A", "B", "C"} and "resting heart rate" in b.question
+    assert parse_wearable_input("How many steps did I take today?") is None
+
+
+def test_compact_input_and_routing_state_hide_the_raw_lines():
+    text = make_input({"RHR": daily(60, lambda i: 60.0 + i)})
+    b = parse_wearable_input(text)
+    compact = compact_input(text, b)
+    assert "RHR=" not in compact and "Daily records from" in compact and "=== QUESTION ===" in compact
+    assert "BLOOD BIOMARKER PANEL" in compact
+    route = routing_state(b)
+    assert "RHR=" not in str(route) and set(route) == {"question", "data"}
+    assert route["data"]["metrics_recorded"] == ["rhr (RHR)"] and route["data"]["blood_panel"]
+
+
+def test_routing_state_flags_asked_metrics_without_records():
+    b = parse_wearable_input(make_input({"RHR": daily(60, lambda i: 60.0)},
+                                        question="What does the avg_stress_level trajectory look like vs resting heart rate?"))
+    assert b.question.startswith("What does")
+    assert routing_state(b)["data"]["metrics_asked_but_not_recorded"] == ["avg_stress_level"]
+
+
+def test_excursion_count_counts_second_half_days_beyond_threshold():
+    vals = [100.0, 102.0, 98.0, 101.0, 99.0, 100.0, 103.0, 97.0, 100.0, 101.0, 99.0, 100.0, 102.0, 98.0] + [100.0] * 11 + [150.0] * 3
+    b = bundle({"Steps": daily(28, lambda i: vals[i])})
+    res = an.excursion_count(b, "steps")
+    assert res["excursion_days"] == 3 and res["label"] == "several (3-4)" and res["above"] == 3
+
+
+def test_trend_shape_five_way():
+    up = bundle({"RHR": daily(28, lambda i: 50.0 + i + (i % 3))})
+    hump = bundle({"RHR": daily(28, lambda i: 60.0 + 10 - abs(i - 14))})
+    flat = bundle({"RHR": daily(28, lambda i: 60.0 + (1 if i % 2 else -1))})
+    assert an.trend_shape(up, "rhr")["label"] == "up"
+    assert an.trend_shape(hump, "rhr")["label"] == "hump"
+    assert an.trend_shape(flat, "rhr")["label"] == "flat"
+
+
+def test_anomaly_episode_uses_history_median_plus_minus_two_nmad():
+    def f(i):
+        if i < 60:
+            return 60.0 + (i % 5) - 2               # history: 58..62
+        d = i - 60                                   # window day
+        return 90.0 if d in (5, 6, 7, 20, 21) else 60.0
+    b = bundle({"RHR": daily(88, f)})
+    res = an.anomaly_episode(b, "rhr")
+    assert res["sustained_episodes"] == 2 and res["label"] == "two_episodes"
+
+
+def test_recovery_time_counts_days_from_peak_back_to_baseline():
+    def f(i):
+        base = [60.0, 61.0, 59.0, 60.0, 61.0, 59.0, 60.0]
+        if i < 7:
+            return base[i]
+        return {10: 70.0, 11: 75.0, 12: 70.0, 13: 66.0}.get(i, 60.0)
+    res = an.recovery_time(bundle({"RHR": daily(28, f)}), "rhr")
+    assert res["peak_day"] == 11 and res["recovery_days"] == 3 and res["label"] == "moderate"
+
+
+def test_lagged_correlation_same_day_and_lead():
+    a = [float((i * 7) % 11) for i in range(28)]
+    same = bundle({"RHR": daily(28, lambda i: a[i]), "Stress": daily(28, lambda i: 2 * a[i] + 1)})
+    assert an.lagged_correlation(same, "rhr", "avg_stress_level")["label"] == "same day, strong, positive"
+    lead = bundle({"RHR": daily(28, lambda i: a[i]), "Stress": daily(28, lambda i: a[i - 2] if i >= 2 else 5.0)})
+    res = an.lagged_correlation(lead, "rhr", "avg_stress_level")
+    assert res["best_lag"] == 2 and res["label"].startswith("rhr leads avg_stress_level")
+
+
+def test_raw_relationship_tools_return_numbers_without_calibrated_judgements():
+    a = [float((i * 7) % 11) for i in range(28)]
+    b = bundle({
+        "RHR": daily(28, lambda i: a[i]),
+        "Stress": daily(28, lambda i: 2 * a[i] + 1),
+        "Steps": daily(28, lambda i: 1000.0 + i),
+    })
+    table = an.correlation_table(b, "rhr", "avg_stress_level", max_lag=2)
+    pairs = an.pairwise_correlations(b, ["rhr", "avg_stress_level", "steps"])
+    assert table["by_lag"][0]["r"] == 1.0
+    assert {"label", "strength", "best_lag", "best_r"}.isdisjoint(table)
+    assert len(pairs["pairs"]) == 3
+    assert all(set(row) == {"pair", "r", "n"} for row in pairs["pairs"])
+
+
+def test_read_only_wearable_tools_use_bounded_thread_execution():
+    """The calculations exposed to subagents are synchronous and must be
+    explicitly dispatched off the event loop with an individual timeout."""
+    b = bundle({"RHR": daily(28, lambda i: float(i)), "Steps": daily(28, lambda i: 8000.0 + i)})
+    tools = {t.name: t for t in create_wearable_tools(
+        b, ["get_window", "summarize", "correlation_table"]
+    )}
+    assert set(tools) == {"get_window", "summarize", "correlation_table"}
+    assert all(t.execution_kind == "thread" for t in tools.values())
+    assert all(t.is_concurrency_safe is True for t in tools.values())
+    assert all(t.timeout_seconds == 10 for t in tools.values())
+
+
+def test_model_facing_tool_schemas_do_not_contain_empty_enum_values():
+    """Gemini rejects OpenAPI enums containing an empty string."""
+    b = bundle({"RHR": daily(28, lambda i: float(i))})
+    schema = next(t for t in create_wearable_tools(b, ["query_metric"])
+                  if t.name == "query_metric").to_schema().parameters
+
+    def enums(value):
+        if isinstance(value, dict):
+            if "enum" in value:
+                yield value["enum"]
+            for child in value.values():
+                yield from enums(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from enums(child)
+
+    assert all("" not in enum for enum in enums(schema))
+
+
+def test_exposed_tool_descriptions_add_one_compact_usage_hint():
+    """Every tool shown to a subagent says when to choose it without bloating context."""
+    b = bundle({"RHR": daily(28, lambda i: float(i))})
+    exposed = sorted({name for spec in runner.health_agents.AGENTS.values() for name in spec.tools})
+    tools = create_wearable_tools(b, exposed)
+
+    assert all(tool.description.count("Use when ") == 1 for tool in tools)
+    assert all(len(tool.description.split()) <= 60 for tool in tools)
+
+
+async def test_raw_relationship_tools_are_exposed_by_the_registry():
+    b = bundle({"RHR": daily(28, lambda i: float(i)), "Stress": daily(28, lambda i: float(i * 2))})
+    tools = {t.name: t for t in create_wearable_tools(
+        b, ["correlation_table", "pairwise_correlations"]
+    )}
+    result = json.loads(await execute_definition(tools["correlation_table"],
+        tools["correlation_table"].parameters(
+            metric_a="rhr", metric_b="avg_stress_level", max_lag=0
+        )
+    ))
+    assert result["by_lag"]["0"]["r"] == 1.0
+
+
+def test_blood_panel_flags_and_homa_ir():
+    b = bundle({"RHR": daily(28, lambda i: 60.0)}, blood="glu: 110.0, ins: 12.0, tg: 180.0, hdl: 35.0, hgba1c: 6.0")
+    res = an.blood_panel_assess(b)
+    assert res["markers"]["glu"]["flag"] == "impaired fasting glucose" and res["markers"]["hdl"]["flag"] == "low"
+    assert res["derived"]["homa_ir"]["flag"] == "insulin resistant"
+    assert len(res["metabolic_syndrome_lab_criteria_met"]) == 3
+
+
+def test_option_screen_and_label_matching():
+    b = bundle({"RHR": daily(28, lambda i: 60.0)}, options={
+        "A": "steps never left its first-half typical range (no excursion days)",
+        "B": "base management solely on body-mass index",
+        "C": "steps departed on several days (3-4 excursion days)"})
+    flags = an.option_screen(b)["options"]
+    assert flags["B"]["violations"] and not flags["A"]["violations"]
+    assert an.match_label_to_option(b, "several (3-4)")["ranked"][0]["option"] == "C"
+
+
+async def test_tools_refuse_metrics_outside_the_permitted_domain():
+    b = bundle({"RHR": daily(28, lambda i: 60.0), "Steps": daily(28, lambda i: 8000.0)})
+    tools = {t.name: t for t in create_wearable_tools(b, ["get_window", "summarize"], metrics=("steps",))}
+    ok = json.loads(await execute_definition(
+        tools["summarize"], tools["summarize"].parameters(metric="Steps")
+    ))
+    assert ok["mean"] == 8000.0
+    with pytest.raises(ValueError, match="outside this agent's permitted metrics"):
+        await execute_definition(tools["get_window"], tools["get_window"].parameters(metric="rhr"))
+    with pytest.raises(ValueError, match="unknown wearable tools"):
+        create_wearable_tools(b, ["teleport"])
+    assert len(WEARABLE_TOOLS) == len(set(WEARABLE_TOOLS))
+
+
+async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choice(tmp_path, monkeypatch):
+    text = make_input({"RHR": daily(60, lambda i: 60.0 + (i % 3))})
+    routed: list[str] = []
+    seen: dict = {}
+
+    async def classify(task, key, **kw):
+        routed.append(task)
+        return RouteDecision(tier="easy", jev_tier="easy", probabilities={"easy": 1.0})
+
+    async def complete(self, req):
+        seen["tools"] = [t["name"] for t in req.tools or []]
+        seen["system"] = req.messages[0]["content"]
+        seen["user"] = json.dumps(req.messages[-1]["content"])
+        return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": "Mean RHR is 61.\nAnswer: A"}]})
+
+    monkeypatch.setattr(runner, "classify_task", classify)
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    result = await runner.run_task(text, provider=openrouter("k"), jev_api_key="k", workspace=tmp_path)
+    assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
+    assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
+    assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
+    assert "Answer: <letter>" in seen["system"]                               # multiple-choice instruction
+    assert result.state.choice == "A" and result.state.input.data.end == END

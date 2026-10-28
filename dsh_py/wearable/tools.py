@@ -1,0 +1,338 @@
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable, Collection, Literal
+
+from pydantic import BaseModel, Field
+
+from dsh_py.engine.infra.shell.base import ShellExecRequest
+from dsh_py.engine.tools.schema import ToolDefinition, ToolRunContext, define_tool
+from dsh_py.wearable import analysis as an
+from dsh_py.wearable.data import METRICS, WearableBundle, resolve_metric
+
+GROUPS: dict[str, tuple[str, ...]] = {
+    "A": ("get_window", "get_history", "query_metric", "data_coverage", "resolve_metric", "get_profile",
+          "get_cohort_reference"),
+    "B": ("summarize", "cohort_position", "baseline_compare", "compare_periods", "compare_ranges", "trend_range"),
+    "C": ("excursion_count", "trend_shape", "anomaly_episode", "recovery_time", "change_point"),
+    "D": ("lagged_correlation", "rank_pairs", "rank_triplets", "concordance", "proxy_trajectory"),
+    "E": ("blood_panel_assess", "phenotype_classify", "fitness_profile", "recommendation_policy"),
+    "F": ("option_screen", "match_label_to_option", "make_chart", "get_baselines", "run_python"),
+    "G": ("correlation_table", "pairwise_correlations"),
+}
+WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
+ALL_METRICS: tuple[str, ...] = tuple(METRICS)
+
+_METRIC = f"Metric name (canonical id or display name), one of: {', '.join(METRICS)}."
+_PERIODS = Literal["window", "first_half", "second_half", "last_7", "prior_21", "history", "previous_28"]
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+class MetricArg(BaseModel):
+    metric: str = Field(description=_METRIC)
+
+
+class HistoryArgs(MetricArg):
+    last_days: int = Field(default=0, ge=0, le=60, description="Also return the last N history days (0 = summary only).")
+
+
+class QueryArgs(MetricArg):
+    start_date: date = Field(description="First day of the range (YYYY-MM-DD), inclusive.")
+    end_date: date = Field(description="Last day of the range (YYYY-MM-DD), inclusive.")
+    operation: Literal["values", "summary", "mean", "median", "sum", "min", "max", "count"] = Field(
+        default="summary", description="values = the daily values (ranges up to 92 days); summary = n, mean, median "
+                                       "and the min and max days; min / max also give their date; count = days "
+                                       "meeting comparator + threshold.")
+    # Do not encode "not used" as an empty enum member. Gemini's function
+    # declaration validator rejects empty enum strings before the model gets a
+    # chance to call any tool. Null/omitted expresses the optional value in a
+    # provider-neutral way and the analysis layer already treats it as absent.
+    comparator: Literal["<", "<=", ">", ">="] | None = Field(default=None, description="For count only.")
+    threshold: float | None = Field(default=None, description="For count only, in the metric's unit.")
+    group_by: Literal["none", "month", "week"] = Field(
+        default="none", description="Apply the operation per calendar month or ISO week instead of once.")
+
+
+class CompareRangesArgs(MetricArg):
+    start_date: date = Field(description="First day of the range of interest (YYYY-MM-DD), inclusive.")
+    end_date: date = Field(description="Last day of the range of interest, inclusive.")
+    base_start_date: date = Field(description="First day of the range to compare against, inclusive.")
+    base_end_date: date = Field(description="Last day of the range to compare against, inclusive.")
+
+
+class RangeArgs(MetricArg):
+    start_date: date = Field(description="First day of the range (YYYY-MM-DD), inclusive.")
+    end_date: date = Field(description="Last day of the range (YYYY-MM-DD), inclusive.")
+
+
+class MetricsArg(BaseModel):
+    metrics: list[str] | None = Field(default=None, description="Metrics to include; omit for all permitted metrics.")
+
+
+class NameArg(BaseModel):
+    name: str = Field(description="A metric name to resolve, e.g. 'Active Cal', 'stress', 'sleep_duration'.")
+
+
+class SummarizeArgs(MetricArg):
+    scope: Literal["window", "history"] = "window"
+
+
+class PositionArgs(MetricArg):
+    stat: Literal["mean", "median"] = "mean"
+
+
+class PeriodArgs(MetricArg):
+    period_a: _PERIODS = Field(description="Period of interest (window = most recent 28 days; halves are of the window).")
+    period_b: _PERIODS = Field(description="Baseline period.")
+
+
+class ThresholdArgs(MetricArg):
+    k: float = Field(default=1.5, gt=0, description="Deviation threshold in nMAD units.")
+
+
+class PairArgs(BaseModel):
+    metric_a: str = Field(description=_METRIC)
+    metric_b: str = Field(description=_METRIC)
+
+
+class LagArgs(PairArgs):
+    max_lag: int = Field(default=3, ge=0, le=7)
+
+
+class RankArgs(MetricsArg):
+    top: int = Field(default=5, ge=1, le=20)
+
+
+class ProxyArgs(BaseModel):
+    target: str = Field(description="Metric whose trajectory to reconstruct. " + _METRIC)
+    proxies: list[str] | None = Field(default=None, description="Predictor metrics; omit to pick related ones.")
+
+
+class LabelArgs(BaseModel):
+    label: str = Field(description="A tool result label or description to match against the answer options.")
+
+
+class ChartArgs(BaseModel):
+    metrics: list[str] = Field(description="1-4 metrics to plot over the window. " + _METRIC)
+    name: str = Field(default="chart", pattern=r"^[a-z0-9_]{1,40}$", description="File name stem (snake_case).")
+
+
+class PythonArgs(BaseModel):
+    code: str = Field(description="Python 3 source. The user's daily data is in data.json in the working "
+                                  "directory: {metric: {\"YYYY-MM-DD\": value}} plus profile, blood, cohort, window.")
+    timeout_seconds: float = Field(default=60, gt=0, le=300)
+
+
+def create_wearable_tools(
+    bundle: WearableBundle | None,
+    names: Collection[str],
+    metrics: Collection[str] = ALL_METRICS,
+    *,
+    fs: Any = None,
+    shell: Any = None,
+    work_dir: Path | None = None,
+) -> list[ToolDefinition]:
+    """ToolDefinitions for `names`, refusing metrics outside `metrics`."""
+    unknown = sorted(set(names) - set(WEARABLE_TOOLS))
+    if unknown:
+        raise ValueError(f"unknown wearable tools {unknown}")
+    allowed = tuple(metrics)
+
+    def data() -> WearableBundle:
+        if bundle is None:
+            raise ValueError("no structured wearable data was found in this input")
+        return bundle
+
+    def metric(name: str) -> str:
+        m = resolve_metric(name)
+        if m not in allowed:
+            raise ValueError(f"metric {m!r} is outside this agent's permitted metrics {list(allowed)}; "
+                             "report it as missing so the delegating agent can route it")
+        return m
+
+    def many(names_: list[str] | None) -> list[str]:
+        return [metric(n) for n in names_] if names_ else [m for m in allowed if data().values.get(m)]
+
+    def make_chart(a: ChartArgs) -> dict:
+        if fs is None or work_dir is None:
+            raise ValueError("charts are not available in this context")
+        path = work_dir / f"{a.name}.svg"
+        fs.write_text(str(path), an.svg_chart(data(), [metric(m) for m in a.metrics]))
+        return {"path": str(path), "format": "svg"}
+
+    async def run_python(a: PythonArgs) -> dict:
+        if fs is None or shell is None or work_dir is None:
+            raise ValueError("code execution is not available in this context")
+        b = data()
+        payload = {"profile": b.profile, "blood": b.blood, "cohort": b.cohort,
+                   "window": [str(b.window_start), str(b.end)],
+                   **{m: {str(d): v for d, v in sorted(series.items())} for m, series in b.values.items()}}
+        fs.write_text(str(work_dir / "data.json"), json.dumps(payload))
+        script = work_dir / "script.py"
+        fs.write_text(str(script), a.code)
+        res = await shell.run(ShellExecRequest(command=f'python "{script}"', workdir=str(work_dir),
+                                               timeout_seconds=a.timeout_seconds))
+        return {"exit_code": res.exit_code, "stdout": res.stdout[-8000:], "stderr": res.stderr[-4000:],
+                "timed_out": res.timed_out}
+
+    specs: dict[str, tuple[str, type[BaseModel], Callable[[Any], Any]]] = {
+        # A. data access and quality
+        "get_window": ("Daily values of one metric over the most recent 28-day window (null = not recorded). "
+                       "Use when individual days or the shape inside that fixed window matter.",
+                       MetricArg, lambda a: an.get_window(data(), metric(a.metric))),
+        "get_history": ("Summary of a metric's history before the window (median, nMAD, usual p10-p90 range), "
+                        "optionally with its last N days. Use when comparing the current window with the user's "
+                        "personal baseline.",
+                        HistoryArgs, lambda a: an.get_history(data(), metric(a.metric), a.last_days)),
+        "query_metric": ("One metric over any explicit date range (inclusive): its daily values, a summary, or one "
+                         "aggregate (mean, median, sum, min, max with its date, count of days above or below a "
+                         "threshold), optionally per month or week. Reports how many days in the range have records. "
+                         "Use when the question gives explicit dates or needs grouped or threshold-based results.",
+                         QueryArgs, lambda a: an.query_metric(data(), metric(a.metric), a.start_date, a.end_date,
+                                                              a.operation, a.comparator, a.threshold, a.group_by)),
+        "data_coverage": ("Valid days, longest gap, continuity and availability per metric in the window. "
+                          "Use when gaps or cross-metric overlap could affect confidence.",
+                          MetricsArg, lambda a: an.data_coverage(data(), many(a.metrics))),
+        "resolve_metric": ("Map a metric name (display name, canonical id or synonym) to its canonical id, unit and domain. "
+                           "Use when the requested metric name is ambiguous or non-canonical.",
+                           NameArg, lambda a: {"metric": (m := resolve_metric(a.name)), "unit": METRICS[m].unit,
+                                               "domain": METRICS[m].domain, "permitted": m in allowed}),
+        "get_profile": ("The user's demographics (age, sex, BMI, ethnicity). Use when demographic context is needed "
+                        "for interpretation.", NoArgs, lambda a: an.get_profile(data())),
+        "get_cohort_reference": ("Population percentiles (p10..p90, min, max) for metrics that have them. Use when "
+                                 "raw population cutoffs are needed rather than the user's calculated position.",
+                                 MetricsArg, lambda a: an.get_cohort_reference(data(), many(a.metrics))),
+        # B. descriptive statistics
+        "summarize": ("Mean, median, min, max, std and n of a metric over the window or the history. Use when one "
+                      "overall level or distribution is enough.",
+                      SummarizeArgs, lambda a: an.summarize(data(), metric(a.metric), a.scope)),
+        "cohort_position": ("Where the user sits in the population for one metric: cohort percentile of the window "
+                             "mean/median and its tertile label (lowest / middle / highest third). Use when the question "
+                             "asks whether the user is low, typical or high relative to the population.",
+                            PositionArgs, lambda a: an.cohort_position(data(), metric(a.metric), a.stat)),
+        "baseline_compare": ("Whether the window differs from the user's own usual level: robust z-score, % change "
+                              "and a label (within usual range / above / below baseline). Use when comparing the current "
+                              "28-day window with the user's own history.",
+                             MetricArg, lambda a: an.baseline_compare(data(), metric(a.metric))),
+        "compare_periods": ("Difference, % change and effect size (Cohen's d) of a metric between two periods. Use when "
+                            "comparing named periods such as first_half, second_half, last_7 or prior_21.",
+                            PeriodArgs, lambda a: an.compare_periods(data(), metric(a.metric), a.period_a, a.period_b)),
+        "compare_ranges": ("A metric's level in one explicit date range against another: mean and median of each "
+                           "(with days recorded), their difference and % change. Use when both comparison intervals are "
+                           "given as explicit calendar dates.",
+                           CompareRangesArgs, lambda a: an.compare_ranges(data(), metric(a.metric),
+                                                                          (a.start_date, a.end_date),
+                                                                          (a.base_start_date, a.base_end_date))),
+        "trend_range": ("How a metric moved over an explicit date range: % change between its first and last "
+                        "quarter and first and last 30 days (means and medians) and along a fitted line, plus "
+                        "monthly means and medians. Use when movement over an explicit date range is the main question.",
+                        RangeArgs, lambda a: an.trend_range(data(), metric(a.metric), a.start_date, a.end_date)),
+        # C. trends and temporal dynamics
+        "excursion_count": ("How often the metric left its normal band in the window: days in the second half beyond "
+                             "k x nMAD from the first-half median, with a frequency label.",
+                            ThresholdArgs, lambda a: an.excursion_count(data(), metric(a.metric), a.k)),
+        "trend_shape": ("The shape of the trajectory over the window as one of ten labels (up, down, flat, hump, dip, "
+                        "swings, level-off ...), from Theil-Sen, Mann-Kendall and a two-segment fit.", MetricArg, lambda a: an.trend_shape(data(), metric(a.metric))),
+        "anomaly_episode": ("Anomalies against the user's usual range from history: how many sustained multi-day "
+                            "episodes, single-day spikes, drift or constant, as one label.",
+                            MetricArg, lambda a: an.anomaly_episode(data(), metric(a.metric))),
+        "recovery_time": ("How fast the metric recovered from its largest multi-day deviation in the window, with a "
+                          "speed label (rapid / moderate / slow / no recovery).",
+                          ThresholdArgs, lambda a: an.recovery_time(data(), metric(a.metric), a.k)),
+        "change_point": ("Dates where the window mean shifts (binary segmentation).",
+                         MetricArg, lambda a: an.change_point(data(), metric(a.metric))),
+        # D. cross-signal relationships
+        "lagged_correlation": ("Spearman correlation of two metrics at lags -k..+k over the window, with the "
+                               "strongest lag and a strength/direction label.",
+                               LagArgs, lambda a: an.lagged_correlation(data(), metric(a.metric_a), metric(a.metric_b), a.max_lag)),
+        "rank_pairs": ("Metric pairs ranked by their strongest lagged Spearman correlation.",
+                       RankArgs, lambda a: an.rank_pairs(data(), many(a.metrics), top=a.top)),
+        "rank_triplets": ("Metric triplets ranked by how consistently they move together on the same day.",
+                          RankArgs, lambda a: an.rank_triplets(data(), many(a.metrics), top=a.top)),
+        "concordance": ("Whether two signals point the same way: each placed favourable / middle / unfavourable "
+                        "(cohort tertiles or cut-offs), then one combined label (concordant / discordant / intermediate).",
+                        PairArgs, lambda a: an.concordance(data(), metric(a.metric_a), metric(a.metric_b))),
+        "proxy_trajectory": ("Estimate the window trajectory of a metric that has no window values, from metrics it "
+                             "moved with in the user's history; returns the expected shape as a label.",
+                             ProxyArgs, lambda a: an.proxy_trajectory(data(), metric(a.target),
+                                                                      [metric(p) for p in a.proxies] if a.proxies else None)),
+        # G. benchmark-neutral relationships: numbers only, no fitted label or option mapping
+        "correlation_table": ("Raw Spearman coefficients and overlap counts for a named pair at every requested lag. "
+                              "Does not select a best lag or classify strength/direction. Use when exactly two named "
+                              "signals and their same-day or lead-lag relationship must be examined.",
+                              LagArgs, lambda a: an.correlation_table(
+                                  data(), metric(a.metric_a), metric(a.metric_b), a.max_lag)),
+        "pairwise_correlations": ("Raw same-day Spearman coefficient and overlap count for every requested metric "
+                                  "pair. Does not rank pairs or classify strength. Use when three or more candidate "
+                                  "metrics must be compared.",
+                                  MetricsArg, lambda a: an.pairwise_correlations(data(), many(a.metrics))),
+        # E. health inference
+        "blood_panel_assess": ("Each blood marker flagged against clinical cut-offs, plus derived HOMA-IR, TG/HDL and "
+                               "non-HDL.",
+                               NoArgs, lambda a: an.blood_panel_assess(data())),
+        "phenotype_classify": ("The combined health phenotype, by a fixed rule: the wearable fitness level "
+                               "(fitness_profile) crossed with the metabolic blood status gives one phenotype label, plus "
+                               "the differential candidates ranked most likely first.", NoArgs, lambda a: an.phenotype_classify(data())),
+        "fitness_profile": ("The user's wearable fitness/activity level (favourable / intermediate / unfavourable), by a "
+                            "fixed rule: resting heart rate decides when outside the population's middle third, else "
+                            "daily steps; METs and VO2max are reported alongside. Without wearable records but with a "
+                            "blood panel, gives the pattern the metabolic profile is expected to go with.",
+                            NoArgs, lambda a: an.fitness_profile(data())),
+        "recommendation_policy": ("The recommended next step by a fixed policy (refer for red flags, else reinforce, "
+                                  "initiate a program or maintain), with the reasons it rests on.",
+                                  NoArgs, lambda a: an.recommendation_policy(data())),
+        # F. support and output
+        "option_screen": ("Flag answer options that break answer constraints (implausible values, emergency "
+                          "escalation, BMI-only, single-day, prescriptions, ...).", NoArgs, lambda a: an.option_screen(data())),
+        "match_label_to_option": ("Rank the answer options A-J by overlap with a tool label or description.",
+                                  LabelArgs, lambda a: an.match_label_to_option(data(), a.label)),
+        "make_chart": ("Draw an SVG line chart of 1-4 metrics over the window into your work directory. Use when a "
+                       "visual artifact is requested or materially clarifies several daily series.",
+                       ChartArgs, make_chart),
+        "get_baselines": ("History baselines (median, nMAD, usual range) for each metric. Use when several metrics' "
+                          "personal historical baselines are needed together.",
+                          MetricsArg, lambda a: an.get_baselines(data(), many(a.metrics))),
+        "run_python": ("Run Python code in your sandboxed work directory (fallback for computations no other tool covers). "
+                       "Use when the required calculation cannot be expressed by the standard read-only tools.",
+                       PythonArgs, run_python),
+    }
+
+    tools = []
+    for name in names:
+        description, params, fn = specs[name]
+
+        def execute_sync(args: BaseModel, ctx: ToolRunContext, fn=fn) -> str:
+            result = fn(args)
+            return json.dumps(result, ensure_ascii=False, default=str)
+
+        async def execute_async(args: BaseModel, ctx: ToolRunContext, fn=fn) -> str:
+            result = fn(args)
+            if hasattr(result, "__await__"):
+                result = await result
+            return json.dumps(result, ensure_ascii=False, default=str)
+
+        # All analysis/chart functions are synchronous. Dispatching them via a
+        # bounded thread pool lets independent read-only calls from one model
+        # step overlap without blocking the agent event loop. ``run_python``
+        # already awaits the sandboxed subprocess and therefore stays native
+        # async. Side-effecting tools remain exclusive regardless of execution
+        # kind, preserving the scheduler's barrier semantics.
+        is_async = name == "run_python"
+        timeout_seconds = 300 if is_async else (30 if name == "make_chart" else 10)
+
+        tools.append(define_tool(
+            name,
+            description,
+            params,
+            execute_async if is_async else execute_sync,
+            is_concurrency_safe=name not in ("make_chart", "run_python"),
+            execution_kind="async" if is_async else "thread",
+            timeout_seconds=timeout_seconds,
+        ))
+    return tools

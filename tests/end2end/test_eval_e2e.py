@@ -1,0 +1,107 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from eval.end2end.eval_e2e import (
+    format_progress,
+    is_provider_exhaustion,
+    pending_jobs,
+    question_workspace,
+    run_with_workers,
+    validate_parallelism,
+)
+
+
+@pytest.mark.parametrize("message", [
+    'Error: HTTP 503: [cline/model] [402]: insufficient_credits',
+    'HTTP 503: [github/model] [429]: exceeded your quota',
+    'HTTP 503: [antigravity/model] Unavailable (reset after 163h)',
+])
+def test_provider_exhaustion_is_not_scored_as_a_wrong_answer(message):
+    assert is_provider_exhaustion(message)
+
+
+def test_ordinary_agent_failure_is_not_misclassified_as_provider_exhaustion():
+    assert not is_provider_exhaustion("no task produced any conclusion or verified evidence")
+
+
+def test_pending_jobs_skips_saved_question_mode_pairs():
+    sample = [{"id": "q1"}, {"id": "q2"}]
+    modes = ["harness", "direct"]
+    done = {("q1", "harness"): {"choice": "A"}}
+
+    assert [(row["id"], mode) for row, mode in pending_jobs(sample, modes, done)] == [
+        ("q1", "direct"), ("q2", "harness"), ("q2", "direct"),
+    ]
+
+
+def test_pending_jobs_can_rerun_only_saved_failures():
+    sample = [{"id": "q1"}]
+    modes = ["harness", "direct"]
+    done = {
+        ("q1", "harness"): {"choice": None},
+        ("q1", "direct"): {"choice": "B"},
+    }
+
+    assert [(row["id"], mode) for row, mode in pending_jobs(sample, modes, done, True)] == [
+        ("q1", "harness"),
+    ]
+
+
+def test_progress_line_has_run_name_item_total_and_eta():
+    line = format_progress("health-auto", 2, 4, 12.3, 30.0)
+
+    assert "[health-auto]" in line and "[2/4]" in line
+    assert "item=12.3s" in line and "total=30.0s" in line and "ETA=30.0s" in line
+
+
+def test_parallelism_is_bounded_for_normal_machine():
+    assert validate_parallelism(4, 1) == (4, 1)
+    with pytest.raises(ValueError, match="workers"):
+        validate_parallelism(6, 1)
+    with pytest.raises(ValueError, match="inner-parallel"):
+        validate_parallelism(4, 0)
+
+
+def test_each_question_gets_an_isolated_workspace(tmp_path):
+    a = question_workspace(tmp_path, "Lit/user:1", "harness")
+    b = question_workspace(tmp_path, "Lit/user:2", "harness")
+
+    assert a != b
+    assert a.parent == b.parent == tmp_path
+    assert all(c not in a.name for c in "/:")
+
+
+@pytest.mark.asyncio
+async def test_worker_pool_never_exceeds_requested_concurrency():
+    active = 0
+    peak = 0
+    completed = []
+
+    async def handler(item):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return item * 2
+
+    async def on_result(worker_id, item, result):
+        completed.append((worker_id, item, result))
+
+    await run_with_workers(list(range(12)), 4, handler, on_result)
+
+    assert peak == 4
+    assert sorted((item, result) for _, item, result in completed) == [(i, i * 2) for i in range(12)]
+    assert {worker_id for worker_id, _, _ in completed} <= {1, 2, 3, 4}
+
+
+def test_windows_launcher_validates_python_executable_instead_of_only_its_path():
+    script = (Path(__file__).parents[2] / "eval" / "end2end" / "run_e2e.ps1").read_text(encoding="utf-8")
+
+    assert "[string]$Python" in script
+    assert "--version" in script
+    assert "No working Python interpreter" in script
+    assert "[switch]$RerunFailed" in script
+    assert '"--rerun-failed"' in script

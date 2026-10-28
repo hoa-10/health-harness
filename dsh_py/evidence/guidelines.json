@@ -1,0 +1,57 @@
+{
+ "_how": "Abstracts fetched verbatim from PubMed by dsh_py/evidence/build_guidelines.py; do not edit text by hand.",
+ "guidelines": [
+  {
+   "id": "guideline:who-physical-activity-2020",
+   "org": "WHO",
+   "title": "World Health Organization 2020 guidelines on physical activity and sedentary behaviour.",
+   "year": 2020,
+   "url": "https://pubmed.ncbi.nlm.nih.gov/33239350/",
+   "pmid": "33239350",
+   "topics": [
+    "physical activity",
+    "steps",
+    "exercise",
+    "sedentary",
+    "active minutes",
+    "mets",
+    "fitness",
+    "mortality"
+   ],
+   "text": "OBJECTIVES: To describe new WHO 2020 guidelines on physical activity and sedentary behaviour. METHODS: The guidelines were developed in accordance with WHO protocols. An expert Guideline Development Group reviewed evidence to assess associations between physical activity and sedentary behaviour for an agreed set of health outcomes and population groups. The assessment used and systematically updated recent relevant systematic reviews; new primary reviews addressed additional health outcomes or subpopulations. RESULTS: The new guidelines address children, adolescents, adults, older adults and include new specific recommendations for pregnant and postpartum women and people living with chronic conditions or disability. All adults should undertake 150-300 min of moderate-intensity, or 75-150 min of vigorous-intensity physical activity, or some equivalent combination of moderate-intensity and vigorous-intensity aerobic physical activity, per week. Among children and adolescents, an average of 60 min/day of moderate-to-vigorous intensity aerobic physical activity across the week provides health benefits. The guidelines recommend regular muscle-strengthening activity for all age groups. Additionally, reducing sedentary behaviours is recommended across all age groups and abilities, although evidence was insufficient to quantify a sedentary behaviour threshold. CONCLUSION: These 2020 WHO guidelines update previous WHO recommendations released in 2010. They reaffirm messages that some physical activity is better than none, that more physical activity is better for optimal health outcomes and provide a new recommendation on reducing sedentary behaviours. These guidelines highlight the importance of regularly undertaking both aerobic and muscle strengthening activities and for the first time, there are specific recommendations for specific populations including for pregnant and postpartum women and people living with chronic conditions or disability. These guidelines should be used to inform national health policies aligned with the WHO Global Action Plan on Physical Activity 2018-2030 and to strengthen surveillance systems that track progress towards national and global targets."
+  },
+  {
+   "id": "guideline:aasm-srs-sleep-duration-2015",
+   "org": "AASM/SRS",
+   "title": "Recommended Amount of Sleep for a Healthy Adult: A Joint Consensus Statement of the American Academy of Sleep Medicine and Sleep Research Society.",
+   "year": 2015,
+   "url": "https://pubmed.ncbi.nlm.nih.gov/26039963/",
+   "pmid": "26039963",
+   "topics": [
+    "sleep",
+    "sleep duration",
+    "short sleep",
+    "insufficient sleep"
+   ],
+   "text": "Sleep is essential for optimal health. The American Academy of Sleep Medicine (AASM) and Sleep Research Society (SRS) developed a consensus recommendation for the amount of sleep needed to promote optimal health in adults, using a modified RAND Appropriateness Method process. The recommendation is summarized here. A manuscript detailing the conference proceedings and evidence supporting the final recommendation statement will be published in SLEEP and the Journal of Clinical Sleep Medicine."
+  },
+  {
+   "id": "guideline:aha-lifes-essential-8-2022",
+   "org": "AHA",
+   "title": "Life's Essential 8: Updating and Enhancing the American Heart Association's Construct of Cardiovascular Health: A Presidential Advisory From the American Heart Association.",
+   "year": 2022,
+   "url": "https://pubmed.ncbi.nlm.nih.gov/35766027/",
+   "pmid": "35766027",
+   "topics": [
+    "cardiovascular",
+    "cardiometabolic",
+    "sleep",
+    "physical activity",
+    "glucose",
+    "lipids",
+    "bmi"
+   ],
+   "text": "In 2010, the American Heart Association defined a novel construct of cardiovascular health to promote a paradigm shift from a focus solely on disease treatment to one inclusive of positive health promotion and preservation across the life course in populations and individuals. Extensive subsequent evidence has provided insights into strengths and limitations of the original approach to defining and quantifying cardiovascular health. In response, the American Heart Association convened a writing group to recommend enhancements and updates. The definition and quantification of each of the original metrics (Life's Simple 7) were evaluated for responsiveness to interindividual variation and intraindividual change. New metrics were considered, and the age spectrum was expanded to include the entire life course. The foundational contexts of social determinants of health and psychological health were addressed as crucial factors in optimizing and preserving cardiovascular health. This presidential advisory introduces an enhanced approach to assessing cardiovascular health: Life's Essential 8. The components of Life's Essential 8 include diet (updated), physical activity, nicotine exposure (updated), sleep health (new), body mass index, blood lipids (updated), blood glucose (updated), and blood pressure. Each metric has a new scoring algorithm ranging from 0 to 100 points, allowing generation of a new composite cardiovascular health score (the unweighted average of all components) that also varies from 0 to 100 points. Methods for implementing cardiovascular health assessment and longitudinal monitoring are discussed, as are potential data sources and tools to promote widespread adoption in policy, public health, clinical, institutional, and community settings."
+  }
+ ]
+}
