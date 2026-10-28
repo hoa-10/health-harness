@@ -30,6 +30,7 @@ from dsh_py.engine.session.log import SessionLog
 from dsh_py.state import Budget, RunInput, RunState
 from tests.fixtures import daily, make_input
 from dsh_py.engine.tools import ToolRegistry
+from dsh_py.wearable.data import compact_input, parse_wearable_input
 
 
 def task(id, agent, deps=(), must=("a checkable finding",)):
@@ -123,6 +124,24 @@ def test_agent_problems_rejects_delegating_answer_selection_to_workers():
 
     assert any("answer selection" in p for p in agent_problems(by_label, options=options))
     assert any("answer selection" in p for p in agent_problems(by_text, options=options))
+
+
+def test_analysis_request_hides_answer_options_from_workers_only():
+    raw = make_input(
+        {"Steps": daily(28, lambda i: 7000 + i)},
+        question="How active was the user?",
+        options={"A": "high activity", "B": "low activity"},
+    )
+    bundle = parse_wearable_input(raw)
+    compact = compact_input(raw, bundle)
+
+    worker_input = hpipe.analysis_request(compact, bundle, "Today is 2026-10-28.")
+
+    assert "How active was the user?" in worker_input
+    assert "Today is 2026-10-28." in worker_input
+    assert "=== OPTIONS ===" not in worker_input
+    assert "high activity" not in worker_input and "low activity" not in worker_input
+    assert "=== OPTIONS ===" in compact  # planner/verifier/synthesizer keep the original contract
 
 
 async def test_run_dag_waits_for_parents_and_runs_siblings_in_parallel():
