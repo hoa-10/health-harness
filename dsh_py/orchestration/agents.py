@@ -4,8 +4,8 @@ Each agent is one AgentSpec: what the planner is told it does, its own tools and
 those tools may touch (its domain is its permission); its system prompt is its file in
 prompts/specialists/ when it has one, else the shared ROLE. `run_agent` runs any of them on the
 engine core (engine/agent: ReactLoopAgent via run_subagent) with the run's effort level in
-front of its prompt. The easy level runs `general_agent` alone; the planned pipeline
-(orchestration/planned.py) gives each task of its plan to the agent the planner picked.
+front of its prompt. The unified planned pipeline (orchestration/planned.py) gives each task
+of every level's plan to the agent the planner picked; the level changes bounded effort only.
 
 A worker replies in plain text (`parse_worker_reply`); the tool results it got are collected
 by code (`tool_facts`), which is what the numbers of the final answer are checked against.

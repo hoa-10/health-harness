@@ -1,6 +1,6 @@
-"""Planned pipeline for the medium and hard levels, operating on the run's single RunState (dsh_py/state.py).
+"""Unified planned pipeline for every effort level, operating on one RunState (dsh_py/state.py).
 
-    planner (level + planner prompt; at most LEVEL_TASKS[level] tasks, each given to an agent from the catalog)
+    planner (level changes effort/budget only; at most LEVEL_TASKS[level] tasks)
       -> code validation (DAG structure, known agents, data the agents can reach), <=1 re-plan
       -> scheduler: each task starts once its parents finish and runs its agent on the engine core
          (agents.run_agent) at the same level; its input is the task, its contract and the user's data;

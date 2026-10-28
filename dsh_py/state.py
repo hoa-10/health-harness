@@ -13,8 +13,7 @@
 It keeps what a run decided and concluded, not how: raw tool results, prompts and
 every message stay in the session log. Only orchestration code writes to it (runner,
 planned pipeline); an agent gets its input and returns its reply, which the coordinator
-commits, so parallel branches never race. The easy level records its single agent as
-node "answer"; the planned levels record one node per task.
+commits, so parallel branches never race. Every effort level records one node per planned task.
 """
 
 from __future__ import annotations
