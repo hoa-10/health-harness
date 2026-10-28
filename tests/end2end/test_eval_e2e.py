@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -137,3 +138,24 @@ def test_windows_launcher_validates_python_executable_instead_of_only_its_path()
     assert "No working Python interpreter" in script
     assert "[switch]$RerunFailed" in script
     assert '"--rerun-failed"' in script
+
+
+def test_protocol_comparison_pairs_questions_and_reports_noise(tmp_path):
+    from eval.end2end import compare_protocols as cp
+
+    def write(name, correct, verifications=None):
+        path = tmp_path / name
+        path.write_text("\n".join(json.dumps({"id": f"q{i}", "mode": "harness", "correct": c, "choice": "A",
+                                              "llm_calls": 4, "tools": ["t"], "usage": {"total_tokens": 100},
+                                              "seconds": 2.0, "verifications": verifications})
+                                  for i, c in enumerate(correct)), encoding="utf-8")
+        return str(path)
+
+    ref = write("legacy.jsonl", [True, False, False, True])
+    full = write("full.jsonl", [True, True, True, False],
+                 [{"status": "revise"}, {"status": "pass"}])
+    again = write("legacy_again.jsonl", [True, False, True, True])
+    text = cp.report([ref, full], again)
+    assert cp.flips(cp.load(ref), cp.load(full)) == (4, 2, 1)
+    assert "flips 1 of 4" in text and "repaired 4 questions" in text
+    assert cp.sign_test(2, 1) == 1.0 and cp.sign_test(10, 0) < 0.01
