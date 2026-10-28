@@ -149,6 +149,24 @@ def conclusion_block(ns: NodeState) -> str:
             + (f"\nNOT DELIVERED: {'; '.join(not_done)}" if not_done else ""))
 
 
+def analysis_request(model_input: str, bundle: Any, clock: str) -> str:
+    """Context visible to analysis workers.
+
+    Planning and synthesis need the answer contract, but workers should produce
+    independent findings rather than match measurements to supplied choices.
+    Keep the question and compact data profile while removing only the parsed
+    multiple-choice section. Open-ended inputs are left untouched.
+    """
+    visible = model_input
+    if getattr(bundle, "options", None):
+        visible = re.sub(
+            r"(?ms)^=== OPTIONS(?:\s*\([^=\n]*\))? ===\s*.*?(?=^=== |\Z)",
+            "",
+            visible,
+        ).rstrip()
+    return f"{visible}\n\n{clock}"
+
+
 # --- helpers ---------------------------------------------------------------
 
 def _clip(value: Any) -> str:
@@ -315,6 +333,7 @@ async def run_planned(
     task, clock = state.input.model_input, state.input.clock   # raw daily lines stay behind the tools
     request = f"{task}\n\n{clock}"
     bundle = state.input.data
+    worker_request = analysis_request(task, bundle, clock)
     unrecorded = frozenset(m for m in mentioned_metrics(bundle.question) if not bundle.window_values(m)) \
         if bundle is not None else frozenset()
     options = getattr(state.input.data, "options", None) or {}
@@ -440,7 +459,7 @@ async def run_planned(
             return await run_dashboard(node, ns, parents)
         if node.agent == ha.EVIDENCE:
             return await run_evidence(node, ns)
-        message = task_message(node, request, parents)
+        message = task_message(node, worker_request, parents)
         if feedback := repair_feedback.get(node.id):
             message += "\n\nVERIFICATION FEEDBACK:\n" + "\n".join(f"- {issue}" for issue in feedback)
             message += "\nRepair only these issues, recompute when needed, and return the full conclusion contract."
