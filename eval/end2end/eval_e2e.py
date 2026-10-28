@@ -110,7 +110,9 @@ def is_provider_exhaustion(message: str | None) -> bool:
 
 async def server_up(provider) -> bool:
     try:
-        async with httpx.AsyncClient(timeout=5) as c:
+        # 9Router builds a large live model catalog; provider refreshes can make
+        # /models exceed five seconds even while chat completions are healthy.
+        async with httpx.AsyncClient(timeout=15) as c:
             r = await c.get(provider.base_url + "/models", headers={"Authorization": f"Bearer {provider.api_key}"})
             return r.status_code == 200
     except httpx.HTTPError:
@@ -368,6 +370,11 @@ def validate_parallelism(workers: int, inner_parallel: int) -> tuple[int, int]:
     return workers, inner_parallel
 
 
+def temperature_setting(value: str) -> float | None:
+    """Parse the benchmark temperature; 'default' omits the API field."""
+    return None if value.strip().lower() in {"default", "none", ""} else float(value)
+
+
 def question_workspace(root: Path, question_id: str, mode: str) -> Path:
     """Isolate files produced by concurrent questions (node ids often repeat)."""
     raw = f"{question_id}-{mode}"
@@ -453,7 +460,7 @@ async def main() -> None:
                 continue
             done[(r["id"], r["mode"])] = r
     provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
-                       temperature=float(os.environ.get("E2E_TEMPERATURE", "0.7")))
+                       temperature=temperature_setting(os.environ.get("E2E_TEMPERATURE", "0.7")))
     todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name,
                         os.environ.get("E2E_REQUIRE_MODEL"))
     run_name = args.run_name or Path(args.results).stem
