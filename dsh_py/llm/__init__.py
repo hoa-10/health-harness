@@ -12,7 +12,15 @@ from dsh_py.llm.base import (
     UsageEvent,
 )
 from dsh_py.llm.deepseek_adapter import DeepSeekAdapter
-from dsh_py.llm.providers import LlmProvider, local_qwen, make_llm, nine_router, openrouter, provider_by_name
+from dsh_py.llm.providers import (
+    LlmProvider,
+    ResilientLlmClient,
+    local_qwen,
+    make_llm,
+    nine_router,
+    openrouter,
+    provider_by_name,
+)
 
 __all__ = [
     "AssistantStreamEvent",
@@ -20,6 +28,7 @@ __all__ = [
     "FinishEvent",
     "LlmAdapter",
     "LlmProvider",
+    "ResilientLlmClient",
     "LlmRequest",
     "ReasoningDeltaEvent",
     "TextDeltaEvent",

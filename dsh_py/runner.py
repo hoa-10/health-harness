@@ -35,6 +35,7 @@ from dsh_py.engine.infra.shell import LocalShellExecutor
 from dsh_py.engine.infra.shell.shell_sandbox import SandboxedShellExecutor
 from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
     LlmProvider,
+    ResilientLlmClient,
     local_qwen,
     make_llm,
     nine_router,
@@ -128,6 +129,14 @@ async def run_task(
     root = Path(workspace or os.getcwd()).resolve()
     session = SessionLog()
     budget = Budget(max_llm_calls=cfg.max_llm_calls, max_seconds=cfg.max_seconds)
+    fallback_providers = [local_qwen()] if cfg.provider_fallback_enabled and provider.name == "9router" else []
+    llm_client = ResilientLlmClient(
+        [provider, *fallback_providers],
+        event_sink=lambda event: session.append("llm/attempt", event),
+    )
+
+    def role_llm(role: str):
+        return llm_client.for_role(role)
 
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
@@ -190,9 +199,9 @@ async def run_task(
             level=tier,
             session=session,
             jev_api_key=jev_key,
-            planner_llm=make_llm(provider, tier),
-            node_llm=make_llm(provider, "node"),
-            writer_llm=make_llm(provider, tier),
+            planner_llm=role_llm(tier),
+            node_llm=role_llm("node"),
+            writer_llm=role_llm(tier),
             make_registry=make_registry,
             # Never send more concurrent requests than the backend serves (llama-server -np 1).
             config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
@@ -208,7 +217,7 @@ async def run_task(
     try:
         async with timeout(budget.remaining_seconds()):
             res = await health_agents.run_agent(health_agents.GENERAL, "easy", model_input,
-                                                budget.wrap(make_llm(provider, "easy")), make_registry, *sections,
+                                                budget.wrap(role_llm("easy")), make_registry, *sections,
                                                 session=session)
         if res.stop_reason == "error":   # e.g. budget exhausted, provider/auth error
             state.failure = res.output

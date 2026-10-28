@@ -11,10 +11,12 @@ by Jev when an OpenRouter key is available.
 """
 
 from __future__ import annotations
+import asyncio
 import os
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Sequence
 
 import httpx
 
@@ -200,63 +202,159 @@ def provider_by_name(name: str) -> LlmProvider:
     raise ValueError(f"unknown LLM provider {name!r}; choose local, openrouter, or 9router")
 
 
-def make_llm(provider: LlmProvider, role: str, temperature: float | None = None):
-    """An agent-loop LLM callable `(messages, tools, signal)` for one role."""
-    adapter = DeepSeekAdapter(
-        api_key=provider.api_key,
-        base_url=provider.base_url,
-        timeout=provider.timeout,
-        extra_headers=provider.extra_headers,
-        extra_body=provider.extra_body,
-    )
-    models = provider.model_chains.get(role, (provider.models[role],))
-
-    def retryable_reason(exc: Exception) -> str | None:
-        if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, TimeoutError)):
-            return type(exc).__name__
-        if not isinstance(exc, LlmRequestError):
-            return None
-        message = str(exc)
-        status = re.search(r"HTTP (408|409|425|429|500|502|503|504)\b", message)
-        if status:
-            return status.group(0)
-        lowered = message.lower()
-        if "http 400" in lowered and any(token in lowered for token in (
-            "function_declarations", "function declaration", "tool schema", "tools[",
-        )):
-            # Upstream providers implement slightly different function-schema
-            # dialects. A schema rejected by one connected model can still be
-            # accepted by the next model in the role's fallback chain.
-            return "tool schema rejected"
-        if any(token in lowered for token in (
-            "rate limit", "quota", "capacity", "overloaded", "temporarily unavailable",
-            "timeout", "timed out", "connection reset", "connection refused",
-        )):
-            return "transient provider error"
+def retryable_reason(exc: Exception) -> str | None:
+    """Provider/model failures that may safely be retried elsewhere."""
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, TimeoutError)):
+        return type(exc).__name__
+    if not isinstance(exc, LlmRequestError):
         return None
+    message = str(exc)
+    status = re.search(r"HTTP (408|409|425|429|500|502|503|504)\b", message)
+    if status:
+        return status.group(0)
+    lowered = message.lower()
+    if "http 400" in lowered and any(token in lowered for token in (
+        "function_declarations", "function declaration", "tool schema", "tools[",
+    )):
+        return "tool schema rejected"
+    if any(token in lowered for token in (
+        "rate limit", "quota", "capacity", "overloaded", "temporarily unavailable",
+        "timeout", "timed out", "connection reset", "connection refused",
+    )):
+        return "transient provider error"
+    return None
 
-    async def llm(messages, tools, signal):
-        for index, selected_model in enumerate(models):
-            try:
-                return await adapter.complete(LlmRequest(
-                    model=selected_model,
-                    messages=messages,
-                    tools=tools,
-                    signal=signal,
-                    temperature=provider.temperature if temperature is None else temperature,
-                    max_tokens=provider.max_tokens,
-                ))
-            except Exception as exc:
-                reason = retryable_reason(exc)
-                if reason is None or index == len(models) - 1:
-                    raise
-                llm.route_events.append({
-                    "from_model": selected_model,
-                    "to_model": models[index + 1],
-                    "reason": reason,
-                })
-    llm.context_window = provider.context_window
-    llm.max_output_tokens = provider.max_tokens
-    llm.models = models
-    llm.route_events = []
-    return llm
+
+class ResilientLlmClient:
+    """One run-scoped client routing roles across ordered providers.
+
+    Model-chain retries happen inside a provider; after all of them fail for a
+    retryable reason, the provider circuit opens briefly and the next provider
+    is tried. Provider semaphores preserve a local server's concurrency limit.
+    """
+
+    def __init__(
+        self,
+        providers: Sequence[LlmProvider],
+        *,
+        event_sink: Callable[[dict[str, Any]], None] | None = None,
+        cooldown_seconds: float = 30.0,
+    ) -> None:
+        if not providers:
+            raise ValueError("ResilientLlmClient requires at least one provider")
+        if cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be non-negative")
+        self.providers = tuple(providers)
+        self.event_sink = event_sink
+        self.cooldown_seconds = cooldown_seconds
+        self.route_events: list[dict[str, Any]] = []
+        self.attempt_events: list[dict[str, Any]] = []
+        self._unavailable_until: dict[int, float] = {}
+        self._last_errors: dict[int, Exception] = {}
+        self._limits = [asyncio.Semaphore(provider.max_parallel) for provider in self.providers]
+        self._adapters = [DeepSeekAdapter(
+            api_key=provider.api_key,
+            base_url=provider.base_url,
+            timeout=provider.timeout,
+            extra_headers=provider.extra_headers,
+            extra_body=provider.extra_body,
+        ) for provider in self.providers]
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        clean = dict(event)
+        self.attempt_events.append(clean)
+        if self.event_sink is not None:
+            self.event_sink(clean)
+
+    def for_role(self, role: str, temperature: float | None = None):
+        if role not in ROLES:
+            raise ValueError(f"unknown LLM role {role!r}")
+        context_windows = [p.context_window for p in self.providers if p.context_window is not None]
+        output_limits = [p.max_tokens for p in self.providers if p.max_tokens is not None]
+        role_models = tuple(
+            model
+            for provider in self.providers
+            for model in provider.model_chains.get(role, (provider.models[role],))
+        )
+
+        async def llm(messages, tools, signal):
+            now = time.monotonic()
+            last_error: Exception | None = None
+            for provider_index, (provider, adapter, limit) in enumerate(
+                zip(self.providers, self._adapters, self._limits)
+            ):
+                if self._unavailable_until.get(provider_index, 0.0) > now:
+                    self._emit({
+                        "role": role, "provider": provider.name, "model": provider.models[role],
+                        "outcome": "skipped", "reason": "circuit_open", "elapsed_ms": 0.0,
+                    })
+                    last_error = self._last_errors.get(provider_index, last_error)
+                    continue
+
+                models = provider.model_chains.get(role, (provider.models[role],))
+                provider_failed = False
+                for model_index, selected_model in enumerate(models):
+                    started = time.perf_counter()
+                    try:
+                        async with limit:
+                            response = await adapter.complete(LlmRequest(
+                                model=selected_model,
+                                messages=messages,
+                                tools=tools,
+                                signal=signal,
+                                temperature=provider.temperature if temperature is None else temperature,
+                                max_tokens=provider.max_tokens,
+                            ))
+                    except Exception as exc:
+                        reason = retryable_reason(exc)
+                        self._emit({
+                            "role": role, "provider": provider.name, "model": selected_model,
+                            "outcome": "failure", "reason": reason or "nonretryable",
+                            "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+                        })
+                        if reason is None:
+                            raise
+                        last_error = exc
+                        provider_failed = True
+                        if model_index + 1 < len(models):
+                            route = {
+                                "from_provider": provider.name, "to_provider": provider.name,
+                                "from_model": selected_model, "to_model": models[model_index + 1],
+                                "reason": reason,
+                            }
+                            self.route_events.append(route)
+                        continue
+
+                    self._emit({
+                        "role": role, "provider": provider.name, "model": selected_model,
+                        "outcome": "success", "reason": None,
+                        "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+                    })
+                    return response
+
+                if provider_failed:
+                    self._last_errors[provider_index] = last_error  # type: ignore[assignment]
+                    self._unavailable_until[provider_index] = time.monotonic() + self.cooldown_seconds
+                    if provider_index + 1 < len(self.providers):
+                        next_provider = self.providers[provider_index + 1]
+                        self.route_events.append({
+                            "from_provider": provider.name, "to_provider": next_provider.name,
+                            "from_model": models[-1], "to_model": next_provider.models[role],
+                            "reason": retryable_reason(last_error) if last_error else "provider unavailable",
+                        })
+
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("all LLM providers are temporarily in circuit-breaker cooldown")
+
+        llm.context_window = min(context_windows) if context_windows else None
+        llm.max_output_tokens = min(output_limits) if output_limits else None
+        llm.models = role_models
+        llm.route_events = self.route_events
+        llm.attempt_events = self.attempt_events
+        return llm
+
+
+def make_llm(provider: LlmProvider, role: str, temperature: float | None = None):
+    """Compatibility helper for a single-provider resilient client."""
+    return ResilientLlmClient([provider]).for_role(role, temperature)

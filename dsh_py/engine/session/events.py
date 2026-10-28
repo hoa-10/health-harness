@@ -200,6 +200,17 @@ class PipelineStepEvent(BaseSessionEvent):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class LlmAttemptEvent(BaseSessionEvent):
+    """Log-only record of one backend/model attempt; never contains credentials."""
+    type: Literal["llm/attempt"] = "llm/attempt"
+    role: str
+    provider: str
+    model: str
+    outcome: Literal["success", "failure", "skipped"]
+    reason: str | None = None
+    elapsed_ms: float = Field(ge=0)
+
+
 SessionEvent = Annotated[
     Union[
         TurnStartEvent,
@@ -217,6 +228,7 @@ SessionEvent = Annotated[
         SessionEndSeedEvent,
         RouteDecisionEvent,
         PipelineStepEvent,
+        LlmAttemptEvent,
     ],
     Field(discriminator="type"),
 ]
@@ -237,6 +249,7 @@ SessionEventType = Literal[
     "session/end-seed",
     "route/decision",
     "pipeline/step",
+    "llm/attempt",
 ]
 
 CORE_EVENT_CLASS_MAP: dict[str, type[BaseSessionEvent]] = {
@@ -255,4 +268,5 @@ CORE_EVENT_CLASS_MAP: dict[str, type[BaseSessionEvent]] = {
     "session/end-seed": SessionEndSeedEvent,
     "route/decision": RouteDecisionEvent,
     "pipeline/step": PipelineStepEvent,
+    "llm/attempt": LlmAttemptEvent,
 }

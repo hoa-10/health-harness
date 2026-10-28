@@ -117,6 +117,26 @@ async def server_up(provider) -> bool:
         return False
 
 
+def backend_trace(session) -> tuple[list[dict], dict | None]:
+    """Return all provider attempts and the backend that actually succeeded."""
+    attempts = [
+        {
+            "role": event.role,
+            "provider": event.provider,
+            "model": event.model,
+            "outcome": event.outcome,
+            "reason": event.reason,
+            "elapsed_ms": event.elapsed_ms,
+        }
+        for event in session.events
+        if event.type == "llm/attempt"
+    ]
+    successes = [event for event in attempts if event["outcome"] == "success"]
+    actual = ({"provider": successes[-1]["provider"], "model": successes[-1]["model"]}
+              if successes else None)
+    return attempts, actual
+
+
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
                       inner_parallel: int = 1) -> dict:
     t = time.time()
@@ -128,6 +148,7 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
                          use_jev=True,
                          config=config)
     s = res.state
+    attempts, actual_backend = backend_trace(res.session)
     failure_details = [s.failure or ""]
     failure_details.extend(problem for node in s.nodes.values() for problem in node.problems)
     exhausted = next((detail for detail in failure_details if is_provider_exhaustion(detail)), None)
@@ -144,6 +165,8 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
             "warnings": s.warnings or None,
             "seconds": round(time.time() - t, 1), "llm_calls": s.budget.llm_calls,
             "usage": s.budget.usage, "jev_cost": round(s.budget.cost, 6),
+            "backend_attempts": attempts,
+            "actual_backend": actual_backend,
             "protocol": {
                 "reasoning": config.reasoning_enabled,
                 "verification": config.verification_enabled,
@@ -418,7 +441,10 @@ async def main() -> None:
                 res = {"choice": None, "failure": f"crash: {type(e).__name__}: {e}"[:500], "seconds": 0}
             selected_role = res.get("tier") if mode == "harness" else "medium"
             selected_model = provider.models.get(selected_role, model)
+            actual = res.get("actual_backend") or {}
             rec = {"id": row["id"], "mode": mode, "model": selected_model,
+                   "actual_model": actual.get("model", selected_model),
+                   "actual_provider": actual.get("provider", provider.name),
                    "model_route": provider.models if mode == "harness" else None,
                    "thinking": "off" if provider.extra_body.get("chat_template_kwargs") else "on",
                    "category": row["category"],
