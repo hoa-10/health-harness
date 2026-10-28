@@ -13,6 +13,7 @@ from eval.end2end.eval_e2e import (
     pending_jobs,
     question_workspace,
     run_with_workers,
+    temperature_setting,
     validate_parallelism,
 )
 from eval.end2end.run_ablation import controlled_environment
@@ -100,6 +101,12 @@ def test_strong_ablation_environment_pins_model_and_disables_model_chain():
     assert env["NINEROUTER_ROUTE_MODE"] == "fixed"
     assert env["NINEROUTER_MODEL"] == env["E2E_REQUIRE_MODEL"] == "gh/gpt-4.1"
     assert env["E2E_TEMPERATURE"] == "0"
+
+
+def test_temperature_setting_can_omit_unsupported_parameter():
+    assert temperature_setting("default") is None
+    assert temperature_setting("none") is None
+    assert temperature_setting("0") == 0.0
 
 
 def test_pending_jobs_reruns_answers_from_another_backend_or_a_dropped_connection():
