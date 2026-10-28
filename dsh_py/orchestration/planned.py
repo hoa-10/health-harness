@@ -16,11 +16,10 @@ also traced as a `pipeline/step` event.
 """
 
 from __future__ import annotations
-import asyncio
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -533,15 +532,22 @@ async def run_planned(
                         break
                     for node in repairable:
                         repair_feedback[node.id] = review["issues"]
-                    trace("verification/repair", round=round_index + 1,
-                          nodes=[node.id for node in repairable], issues=review["issues"])
-                    repair_sem = asyncio.Semaphore(cfg.max_parallel)
+                    # A task computed from a repaired input is stale too: rerun the flagged tasks and
+                    # everything downstream of them, in dependency order (parents outside this set keep
+                    # their results).
+                    rerun = {node.id for node in repairable}
+                    while grown := {n.id for n in nodes if n.id not in rerun and rerun & set(n.depends_on)}:
+                        rerun |= grown
+                    subset = [replace(n, depends_on=tuple(d for d in n.depends_on if d in rerun))
+                              for n in nodes if n.id in rerun]
+                    trace("verification/repair", round=round_index + 1, nodes=[node.id for node in repairable],
+                          rerun=[n.id for n in subset], issues=review["issues"])
 
-                    async def repair_node(node: TaskNode) -> NodeState:
-                        async with repair_sem:
-                            return await run_node(node, [state.nodes[parent] for parent in node.depends_on])
+                    async def repair_node(local: TaskNode, _parents: list[NodeState]) -> NodeState:
+                        node = node_by_id[local.id]
+                        return await run_node(node, [state.nodes[parent] for parent in node.depends_on])
 
-                    await asyncio.gather(*(repair_node(node) for node in repairable))
+                    await run_dag(subset, repair_node, cfg.max_parallel)
                     done, verified, artifacts, blocks, evidence_json = merge()
 
             # 4. Decision: a fresh writer session receives only validated inputs.
