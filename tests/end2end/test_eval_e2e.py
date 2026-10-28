@@ -29,6 +29,7 @@ def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verific
     assert (config.reasoning_enabled, config.verification_enabled,
             config.semantic_repair_enabled) == (reasoning, verification, repair)
     assert config.max_parallel == 2 and config.literature_search is False
+    assert config.provider_fallback_enabled is False   # a protocol comparison must hold the backend fixed
 
 
 def test_backend_trace_records_actual_successful_fallback_model():
@@ -80,6 +81,17 @@ def test_pending_jobs_can_rerun_only_saved_failures():
     assert [(row["id"], mode) for row, mode in pending_jobs(sample, modes, done, True)] == [
         ("q1", "harness"),
     ]
+
+
+def test_pending_jobs_reruns_answers_from_another_backend_or_a_dropped_connection():
+    sample = [{"id": "q1"}, {"id": "q2"}, {"id": "q3"}]
+    done = {
+        ("q1", "harness"): {"choice": "A", "actual_provider": "local-qwen"},
+        ("q2", "harness"): {"choice": None, "failure": "crash: RuntimeError: routing failed: ConnectError: x"},
+        ("q3", "harness"): {"choice": "B", "actual_provider": "9router"},
+    }
+
+    assert [row["id"] for row, _ in pending_jobs(sample, ["harness"], done, provider="9router")] == ["q1", "q2"]
 
 
 def test_progress_line_has_run_name_item_total_and_eta():
