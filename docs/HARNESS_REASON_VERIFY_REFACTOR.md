@@ -126,7 +126,7 @@ Corrected after review: semantic repair re-ran only the flagged task, so tasks t
 rejected conclusion stayed stale. Repair now reruns the flagged tasks and all their descendants in
 dependency order (`verification/repair` traces `nodes` and `rerun`).
 
-### First results (strong model via 9Router, frozen 15-question set, temperature 0.7)
+### Early exploratory results (not a causal ablation)
 
 | Protocol | Accuracy | Unanswered | LLM calls | Tokens | s/question |
 |---|---:|---:|---:|---:|---:|
@@ -134,10 +134,37 @@ dependency order (`verification/repair` traces `nodes` and `rerun`).
 | reasoning_only | 9/15 | 0 | 5.8 | 34.0k | 18.2 |
 
 `reasoning_only` vs `legacy`: 2 fixes, 2 regressions (sign test p = 1.00). A second, unchanged
-`legacy` run (Step 1 baseline) already differs from this one on 4 of 15 questions. **At this sample
-size and temperature, run-to-run noise is as large as any component effect**, so no component can be
-accepted or reverted on this set. `verify_only` and `full`, and every 9B run, are still to do (both
-backends were offline when the work resumed).
+`legacy` run (Step 1 baseline) already differs from this one on 4 of 15 questions. These runs also
+predate strict per-role model pinning, so they are useful diagnostics but not a causal ablation.
+No component is accepted or reverted from this table.
+
+### Pinned pilot and current experiment status (2026-10-28)
+
+The clean pinned mapping uses `gh/gpt-4.1` for planning/verification/synthesis and
+`gh/gpt-4o-mini` for workers. Its first legacy pass completed 16/16 with 11/16 correct (68.8%), no
+unanswered runs, 5.5 LLM calls, 6.2 tool calls and 18.2 seconds per question. The repeat stopped
+after 7/16 when GitHub imposed a global rate limit; its partial 3/7 score is not a noise estimate and
+must not be compared as a completed protocol.
+
+All alternative connected 9Router providers were screened without mixing them into the pinned run:
+Antigravity returned an individual-quota 429, Cline returned an authentication 401, Kiro returned a
+monthly-limit 402, and Xiaomi MiMo returned an insufficient-balance 402. The local checkout contains
+llama.cpp's Qwen 3.5 vocabulary fixture but no Qwen 3.5 9B model weights, and no local endpoint is
+listening. Therefore `verify_only`, `full`, and local-9B comparisons remain blocked by backend
+availability, not by a harness crash. The result files are resumable with the same pinned mapping.
+
+### General protocol defects found after the pinned pilot
+
+- Empty artifact sentinels such as `Artifact: none` were treated as file paths, causing a needless
+  retry and a false worker failure. They are now normalized as no artifact.
+- A planner could copy answer labels or answer text into a worker task. Plan validation now rejects
+  that delegation and requests a neutral finding.
+- Even a neutral worker task previously received the full `OPTIONS` section through the shared
+  request context. Analysis workers now receive the question, compact data profile and clock without
+  answer choices; planning, verification and synthesis retain the complete answer contract.
+
+These changes enforce independent evidence production and reduce avoidable retries. They are not
+category-, metric- or dataset-specific, and remain subject to the same pinned paired evaluation gate.
 
 ### How the remaining experiments run
 
