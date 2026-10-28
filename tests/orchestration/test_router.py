@@ -24,6 +24,7 @@ from dsh_py.llm.providers import (
 from dsh_py.llm.base import LlmRequestError
 from dsh_py.llm.base import LlmRequestError
 from dsh_py.orchestration.router import RouteDecision, classify_task, pick_tier
+from dsh_py.orchestration.planned import RunConfig
 
 
 @pytest.mark.parametrize("probs,expected", [
@@ -288,6 +289,42 @@ async def test_resilient_client_does_not_hide_nonretryable_request_errors(monkey
     with pytest.raises(LlmRequestError, match="invalid request"):
         await llm([], [], None)
     assert calls == [primary.base_url]
+
+
+@pytest.mark.asyncio
+async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, monkeypatch):
+    primary = LlmProvider(
+        name="9router", base_url="http://primary/v1", api_key="p",
+        models=dict.fromkeys(ROLES, "remote-model"),
+    )
+    fallback = LlmProvider(
+        name="local-qwen", base_url="http://local/v1", api_key="l",
+        models=dict.fromkeys(ROLES, "qwen-9b"), max_parallel=1,
+        context_window=32768, max_tokens=1024,
+    )
+    calls = []
+
+    async def complete(self, request):
+        calls.append((self.base_url, request.model))
+        if self.base_url == primary.base_url:
+            raise LlmRequestError("HTTP 503: upstream unavailable")
+        return _text("fallback answer")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    monkeypatch.setattr(runner, "local_qwen", lambda: fallback)
+
+    result = await runner.run_task(
+        "analyse", provider=primary, tier="easy", workspace=tmp_path,
+        config=RunConfig(provider_fallback_enabled=True),
+    )
+
+    assert result.answer == "fallback answer"
+    assert calls == [(primary.base_url, "remote-model"), (fallback.base_url, "qwen-9b")]
+    attempts = [event for event in result.session.events if event.type == "llm/attempt"]
+    assert [(event.provider, event.model, event.outcome) for event in attempts] == [
+        ("9router", "remote-model", "failure"),
+        ("local-qwen", "qwen-9b", "success"),
+    ]
 
 
 async def test_make_llm_falls_back_after_rate_limit(monkeypatch):
