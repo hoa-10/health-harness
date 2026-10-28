@@ -147,9 +147,11 @@ def test_verification_record_rejects_unknown_nodes_and_inconsistent_pass():
     with pytest.raises(ValueError, match="unknown task"):
         parse_verification(json.dumps({"status": "revise", "issues": ["x"],
                                        "affected_nodes": ["ghost"], "confidence": "low"}), {"heart"})
-    with pytest.raises(ValueError, match="passing verification"):
-        parse_verification(json.dumps({"status": "pass", "issues": ["x"],
-                                       "affected_nodes": [], "confidence": "high"}), {"heart"})
+    # the verdict is authoritative: remarks on a pass are kept as notes and never trigger repair
+    lenient = parse_verification(json.dumps({"status": "pass", "issues": ["minor wording"],
+                                             "affected_nodes": ["heart"], "confidence": "high"}), {"heart"})
+    assert lenient == {"status": "pass", "issues": [], "notes": ["minor wording"], "affected_nodes": [],
+                       "confidence": "high"}
 
 
 # --- full pipeline ----------------------------------------------------------
