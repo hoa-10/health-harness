@@ -23,7 +23,7 @@ Work through these four steps before writing the plan.
 
 # Writing each task
 
-- QUESTION says what must be found out, not how: name no metrics to use, methods, thresholds, cut-offs or label scales. The worker's tools define those judgements, and criteria you write can contradict them.
+- QUESTION says what must be found out, not how. Name the requested signals and scope needed to settle that finding, but do not prescribe tool names, statistical methods, thresholds, cut-offs or label scales. Do not add signals the answer does not depend on; analysis criteria written into the task can contradict the worker's neutral tools.
 - Never ask a worker to choose among or quote the answer options; ask about what tells them apart.
 - Ask only about data the data profile shows.
 
