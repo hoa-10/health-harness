@@ -11,10 +11,12 @@ import dsh_py.runner as runner
 from dsh_py.engine.agent.loop import LlmResponse
 from dsh_py.llm import DeepSeekAdapter, LlmRequest, local_qwen, openrouter
 from dsh_py.llm.providers import (
+    LlmProvider,
     NINEROUTER_AUTO_CHAINS,
     NINEROUTER_AUTO_MODELS,
     OPENROUTER_MODELS,
     ROLES,
+    ResilientLlmClient,
     make_llm,
     nine_router,
     provider_by_name,
@@ -218,6 +220,74 @@ def test_nine_router_auto_route_allows_per_role_override(monkeypatch):
     assert provider.models["hard"] == "ag/custom-hard"
     assert provider.model_chains["hard"][0] == "ag/custom-hard"
     assert provider.models["easy"] == NINEROUTER_AUTO_MODELS["easy"]
+
+
+@pytest.mark.asyncio
+async def test_resilient_client_falls_back_provider_and_opens_circuit(monkeypatch):
+    primary = LlmProvider(
+        name="primary", base_url="http://primary/v1", api_key="p",
+        models=dict.fromkeys(ROLES, "primary-a"),
+        model_chains={role: ("primary-a", "primary-b") for role in ROLES},
+    )
+    fallback = LlmProvider(
+        name="local", base_url="http://local/v1", api_key="l",
+        models=dict.fromkeys(ROLES, "local-model"), max_parallel=1,
+        context_window=32768, max_tokens=1024,
+    )
+    calls = []
+    events = []
+
+    async def complete(self, request):
+        calls.append((self.base_url, request.model))
+        if self.base_url == primary.base_url:
+            raise LlmRequestError("HTTP 429: quota exhausted")
+        return _text("local ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    client = ResilientLlmClient(
+        [primary, fallback], event_sink=events.append, cooldown_seconds=60,
+    )
+    llm = client.for_role("easy")
+
+    first = await llm([], [], None)
+    second = await llm([], [], None)
+
+    assert first.message["content"][0]["text"] == second.message["content"][0]["text"] == "local ok"
+    assert calls == [
+        (primary.base_url, "primary-a"),
+        (primary.base_url, "primary-b"),
+        (fallback.base_url, "local-model"),
+        (fallback.base_url, "local-model"),
+    ]
+    assert llm.context_window == 32768
+    assert llm.max_output_tokens == 1024
+    assert any(e["provider"] == "primary" and e["outcome"] == "failure" for e in events)
+    assert any(e["provider"] == "primary" and e["outcome"] == "skipped" for e in events)
+    assert events[-1]["provider"] == "local" and events[-1]["outcome"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_resilient_client_does_not_hide_nonretryable_request_errors(monkeypatch):
+    primary = LlmProvider(
+        name="primary", base_url="http://primary/v1", api_key="p",
+        models=dict.fromkeys(ROLES, "primary-model"),
+    )
+    fallback = LlmProvider(
+        name="local", base_url="http://local/v1", api_key="l",
+        models=dict.fromkeys(ROLES, "local-model"),
+    )
+    calls = []
+
+    async def complete(self, request):
+        calls.append(self.base_url)
+        raise LlmRequestError("HTTP 400: invalid request")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    llm = ResilientLlmClient([primary, fallback]).for_role("easy")
+
+    with pytest.raises(LlmRequestError, match="invalid request"):
+        await llm([], [], None)
+    assert calls == [primary.base_url]
 
 
 async def test_make_llm_falls_back_after_rate_limit(monkeypatch):
