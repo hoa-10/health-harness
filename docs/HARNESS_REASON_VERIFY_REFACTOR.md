@@ -1,6 +1,6 @@
 # Harness reasoning and verification refactor
 
-Status: Step 2 design, frozen before implementation.
+Status: implemented (steps 0-5 of the sequence below); experiments partly run - see "Progress" at the end.
 
 ## General principles
 
@@ -114,3 +114,43 @@ Run the same modes through 9Router and local Qwen 3.5 9B.
 
 Each step is a separate commit. A component that lowers accuracy or materially increases failures
 is reverted independently and its result is retained in the experiment report.
+
+## Progress
+
+Implemented, each behind its `RunConfig` flag (default `legacy`): usage/backend accounting, the
+9Router -> local-Qwen fallback client, one pipeline for every tier, the planner reasoning contract
+(`WHY NEEDED` / `SUCCESS CHECK`), the fresh-context verifier and bounded semantic repair, and the
+frozen ablation protocols in `eval_e2e.py --protocol`.
+
+Corrected after review: semantic repair re-ran only the flagged task, so tasks that consumed its
+rejected conclusion stayed stale. Repair now reruns the flagged tasks and all their descendants in
+dependency order (`verification/repair` traces `nodes` and `rerun`).
+
+### First results (strong model via 9Router, frozen 15-question set, temperature 0.7)
+
+| Protocol | Accuracy | Unanswered | LLM calls | Tokens | s/question |
+|---|---:|---:|---:|---:|---:|
+| legacy | 9/15 | 2 | 5.7 | 33.3k | 17.1 |
+| reasoning_only | 9/15 | 0 | 5.8 | 34.0k | 18.2 |
+
+`reasoning_only` vs `legacy`: 2 fixes, 2 regressions (sign test p = 1.00). A second, unchanged
+`legacy` run (Step 1 baseline) already differs from this one on 4 of 15 questions. **At this sample
+size and temperature, run-to-run noise is as large as any component effect**, so no component can be
+accepted or reverted on this set. `verify_only` and `full`, and every 9B run, are still to do (both
+backends were offline when the work resumed).
+
+### How the remaining experiments run
+
+`eval/end2end/run_ablation.py` (no arguments) runs all four protocols plus a repeat of `legacy` on a
+fixed 48-question sample (3 per category) into `eval/end2end/runs/<timestamp>-<provider>/`, then writes
+the paired comparison (`compare_protocols.py`): accuracy, fixes/regressions with an exact sign test,
+the noise floor, LLM calls, tools, tokens, time, stopped runs, verification rounds and repairs.
+
+```
+E2E_PROVIDER=9router python eval/end2end/run_ablation.py      # strong model
+E2E_PROVIDER=local   python eval/end2end/run_ablation.py      # Qwen 3.5 9B (one request at a time)
+```
+
+Decision rule: a component is kept only if its net fixes exceed the noise floor on both backends
+without a material rise in stopped/unanswered runs or cost; otherwise it stays off (flags remain, so
+the experiment is reproducible) and the result is recorded here.
