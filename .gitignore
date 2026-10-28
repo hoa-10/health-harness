@@ -16,3 +16,4 @@ eval/end2end/work/
 eval/end2end/*.jsonl
 eval/end2end/*.log
 eval/end2end/*_report.txt
+eval/end2end/runs/

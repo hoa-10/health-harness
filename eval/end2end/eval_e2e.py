@@ -427,7 +427,8 @@ async def main() -> None:
     load_env()
     sys.stdout.reconfigure(encoding="utf-8")
     results_path = HERE / args.results
-    report_path = HERE / (Path(args.results).stem + "_report.txt")
+    results_path.parent.mkdir(parents=True, exist_ok=True)   # a run directory, e.g. runs/<timestamp>/legacy.jsonl
+    report_path = results_path.with_name(results_path.stem + "_report.txt")
     modes = args.modes.split(",")
     sample = load_sample(args.per_category)
     if args.ids:
@@ -449,7 +450,9 @@ async def main() -> None:
 
     # harness: Qwen's recommended non-thinking temperature (greedy decoding made a 9B model loop);
     # direct keeps the paper's temperature 0 (set per call in run_direct)
-    provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")), temperature=0.7)
+    # E2E_TEMPERATURE: lower it for ablations on a strong model to cut run-to-run noise
+    provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
+                       temperature=float(os.environ.get("E2E_TEMPERATURE", "0.7")))
     model = provider.models["medium"]
     run_started = time.time()
     if not args.report_only and todo:
