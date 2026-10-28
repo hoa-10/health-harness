@@ -333,11 +333,13 @@ TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProt
 
 
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],
-                 rerun_failed: bool = False, provider: str | None = None) -> list[tuple[dict, str]]:
+                 rerun_failed: bool = False, provider: str | None = None,
+                 model: str | None = None) -> list[tuple[dict, str]]:
     """Return unfinished jobs. A saved (question, mode) pair is the resume checkpoint, unless it says nothing
     about the model: it ran on another backend, or the connection dropped before an answer."""
     def invalid(rec: dict) -> bool:
         return ((provider is not None and rec.get("actual_provider", provider) != provider)
+                or (model is not None and rec.get("actual_model", model) != model)
                 or (rec.get("choice") is None and any(e in (rec.get("failure") or "") for e in TRANSPORT_ERRORS))
                 or (rerun_failed and rec.get("choice") is None))
     return [
@@ -452,7 +454,8 @@ async def main() -> None:
             done[(r["id"], r["mode"])] = r
     provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
                        temperature=float(os.environ.get("E2E_TEMPERATURE", "0.7")))
-    todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name)
+    todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name,
+                        os.environ.get("E2E_REQUIRE_MODEL"))
     run_name = args.run_name or Path(args.results).stem
     print(f"[{run_name}] {len(sample)} questions x {len(modes)} modes, "
           f"{len(sample) * len(modes) - len(todo)} done, "
