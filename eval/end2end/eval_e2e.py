@@ -117,6 +117,30 @@ async def server_up(provider) -> bool:
         return False
 
 
+def ablation_config(name: str, *, max_parallel: int = 1,
+                    literature_search: bool = True) -> RunConfig:
+    """Build one frozen loop protocol; data tools and task routing stay identical."""
+    modes = {
+        "legacy": (False, False, False),
+        "reasoning_only": (True, False, False),
+        "verify_only": (False, True, False),
+        "full": (True, True, True),
+    }
+    try:
+        reasoning, verification, repair = modes[name]
+    except KeyError as error:
+        raise ValueError(f"unknown protocol {name!r}; choose one of {', '.join(modes)}") from error
+    return RunConfig(
+        max_parallel=max_parallel,
+        literature_search=literature_search,
+        output_policy=False,
+        reasoning_enabled=reasoning,
+        verification_enabled=verification,
+        semantic_repair_enabled=repair,
+        max_verification_rounds=1,
+    )
+
+
 def backend_trace(session) -> tuple[list[dict], dict | None]:
     """Return all provider attempts and the backend that actually succeeded."""
     attempts = [
@@ -138,12 +162,11 @@ def backend_trace(session) -> tuple[list[dict], dict | None]:
 
 
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
-                      inner_parallel: int = 1) -> dict:
+                      inner_parallel: int = 1, protocol: str = "legacy") -> dict:
     t = time.time()
     # Routing is always Jev -> Laya. `offline` disables literature retrieval,
     # never delegates tier selection to the executor model.
-    config = RunConfig(max_parallel=inner_parallel, literature_search=not offline,
-                       output_policy=False)
+    config = ablation_config(protocol, max_parallel=inner_parallel, literature_search=not offline)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
                          use_jev=True,
                          config=config)
@@ -168,6 +191,7 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
             "backend_attempts": attempts,
             "actual_backend": actual_backend,
             "protocol": {
+                "name": protocol,
                 "reasoning": config.reasoning_enabled,
                 "verification": config.verification_enabled,
                 "semantic_repair": config.semantic_repair_enabled,
@@ -393,6 +417,8 @@ async def main() -> None:
                     help="run again every (question, mode) whose saved result has no answer; the new result replaces it")
     ap.add_argument("--offline", action="store_true",
                     help="disable literature search; routing still prefers Jev and falls back to configured Laya")
+    ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "full"),
+                    default="legacy", help="loop ablation; use a separate --results file for each protocol")
     args = ap.parse_args()
     try:
         validate_parallelism(args.workers, args.inner_parallel)
@@ -434,7 +460,7 @@ async def main() -> None:
             row, mode = job
             try:
                 workspace = question_workspace(WORK, row["id"], mode)
-                res = await (run_harness(row, provider, args.offline, workspace, args.inner_parallel)
+                res = await (run_harness(row, provider, args.offline, workspace, args.inner_parallel, args.protocol)
                              if mode == "harness"
                              else run_direct(row, provider))
             except InfraError as e:
