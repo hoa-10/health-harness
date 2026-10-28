@@ -306,6 +306,32 @@ async def test_verification_can_repair_only_the_affected_worker_before_synthesis
     assert stages(session).count("verification/repair") == 1
 
 
+async def test_repair_reruns_tasks_that_depend_on_the_repaired_task(tmp_path, monkeypatch):
+    """A conclusion built on a repaired input is stale too: repair must propagate downstream, in order."""
+    cfg = RunConfig(max_parallel=1, verification_enabled=True, semantic_repair_enabled=True,
+                    max_verification_rounds=1)
+    plan = {"tasks": [task("heart", "cardio_agent", must=["mean resting heart rate (bpm)"]),
+                      task("link", "code_agent", ["heart"], ["what the heart rate means"])]}
+    res, session, seen = await run({
+        "planner": [json.dumps(plan)],
+        # first pass: heart, link; repair pass: heart again, then link again on the repaired heart
+        "node": [node_reply(61.4), node_reply(61.4), node_reply(62.0), node_reply(62.0)],
+        "verifier": [
+            json.dumps({"status": "revise", "issues": ["scope is not demonstrated"],
+                        "affected_nodes": ["heart"], "confidence": "low"}),
+            json.dumps({"status": "pass", "issues": [], "affected_nodes": [], "confidence": "high"}),
+        ],
+        "writer": ["Resting HR averaged 62.0 bpm."],
+    }, tmp_path, monkeypatch, config=cfg)
+
+    node_calls = calls(seen, "node")
+    assert res.ok and len(node_calls) == 4
+    assert "VERIFICATION FEEDBACK" in node_calls[2][0]          # the flagged task gets the issues
+    assert "62.0" in node_calls[3][0]                            # its dependant reruns on the repaired result
+    repair = next(e for e in session.events if e.type == "pipeline/step" and e.stage == "verification/repair")
+    assert repair.data["nodes"] == ["heart"] and repair.data["rerun"] == ["heart", "link"]
+
+
 async def test_invalid_dashboard_retried_then_dropped_without_failing_the_answer(tmp_path, monkeypatch):
     plan = {"tasks": [ONE["tasks"][0], task("board", "dashboard_agent", ["heart"])]}
     res, _, seen = await run({
