@@ -159,8 +159,8 @@ def nine_router(
     route_mode = os.environ.get("NINEROUTER_ROUTE_MODE", "auto").strip().lower()
     if model is not None:
         route_mode = "fixed"
-    if route_mode not in {"auto", "fixed"}:
-        raise ValueError("NINEROUTER_ROUTE_MODE must be 'auto' or 'fixed'")
+    if route_mode not in {"auto", "fixed", "pinned"}:
+        raise ValueError("NINEROUTER_ROUTE_MODE must be 'auto', 'fixed', or 'pinned'")
 
     if route_mode == "fixed":
         selected_model = model or os.environ.get("NINEROUTER_MODEL", NINEROUTER_MODEL)
@@ -171,11 +171,14 @@ def nine_router(
             role: os.environ.get(f"NINEROUTER_{role.upper()}_MODEL", default)
             for role, default in NINEROUTER_AUTO_MODELS.items()
         }
-        chains = {}
-        for role in ROLES:
-            primary = models[role]
-            chains[role] = (primary, *(candidate for candidate in NINEROUTER_AUTO_CHAINS[role]
-                                       if candidate != primary))
+        if route_mode == "pinned":
+            chains = {role: (models[role],) for role in ROLES}
+        else:
+            chains = {}
+            for role in ROLES:
+                primary = models[role]
+                chains[role] = (primary, *(candidate for candidate in NINEROUTER_AUTO_CHAINS[role]
+                                           if candidate != primary))
     return LlmProvider(
         name="9router",
         base_url=(base_url or os.environ.get("NINEROUTER_BASE_URL", NINEROUTER_BASE_URL)).rstrip("/"),

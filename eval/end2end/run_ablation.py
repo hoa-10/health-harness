@@ -27,16 +27,27 @@ PROTOCOLS = ("legacy", "reasoning_only", "verify_only", "full")    # the first i
 REPEAT_REFERENCE = True       # run the reference twice: the flips between the two are the noise floor
 WORKERS = int(os.environ.get("ABLATION_WORKERS", "1" if PROVIDER == "local" else "4"))
 TEMPERATURE = os.environ.get("E2E_TEMPERATURE", "0.7" if PROVIDER == "local" else "default")
-MODEL = os.environ.get("ABLATION_MODEL", "gh/gpt-4.1" if PROVIDER == "9router"
+MODEL = os.environ.get("ABLATION_MODEL", "" if PROVIDER == "9router"
                        else os.environ.get("LOCAL_LLM_MODEL", ""))
+ROLE_MODELS = {
+    "easy": os.environ.get("ABLATION_EASY_MODEL", "gh/gpt-4o-mini"),
+    "medium": os.environ.get("ABLATION_MEDIUM_MODEL", "gh/gpt-4.1"),
+    "hard": os.environ.get("ABLATION_HARD_MODEL", "gh/gpt-4.1"),
+    "node": os.environ.get("ABLATION_NODE_MODEL", "gh/gpt-4o-mini"),
+}
 
 
 def controlled_environment(base: dict[str, str], *, provider: str, temperature: str,
-                           model: str) -> dict[str, str]:
+                           model: str, role_models: dict[str, str] | None = None) -> dict[str, str]:
     """Child-process environment that keeps an ablation on one backend and model."""
     env = {**base, "E2E_PROVIDER": provider, "E2E_TEMPERATURE": temperature}
     if provider == "9router":
-        env.update({"NINEROUTER_ROUTE_MODE": "fixed", "NINEROUTER_MODEL": model})
+        if model:
+            env.update({"NINEROUTER_ROUTE_MODE": "fixed", "NINEROUTER_MODEL": model})
+        else:
+            env["NINEROUTER_ROUTE_MODE"] = "pinned"
+            for role, role_model in (role_models or {}).items():
+                env[f"NINEROUTER_{role.upper()}_MODEL"] = role_model
     if model:
         env["E2E_REQUIRE_MODEL"] = model
     return env
@@ -47,7 +58,8 @@ def run_protocol(run_dir: str, name: str, protocol: str) -> None:
     command = [sys.executable, "-u", str(HERE / "eval_e2e.py"), "--results", results, "--per-category",
                str(PER_CATEGORY), "--modes", "harness", "--workers", str(WORKERS), "--inner-parallel", "1",
                "--offline", "--protocol", protocol, "--run-name", f"{run_dir}/{name}"]
-    env = controlled_environment(dict(os.environ), provider=PROVIDER, temperature=TEMPERATURE, model=MODEL)
+    env = controlled_environment(dict(os.environ), provider=PROVIDER, temperature=TEMPERATURE,
+                                 model=MODEL, role_models=ROLE_MODELS)
     print(f"\n=== {name} ({protocol})", flush=True)
     done = subprocess.run(command, cwd=ROOT, env=env)
     if done.returncode != 0:
@@ -56,8 +68,9 @@ def run_protocol(run_dir: str, name: str, protocol: str) -> None:
 
 def main() -> None:
     run_dir = os.environ.get("ABLATION_RUN_DIR") or f"{time.strftime('%Y%m%d-%H%M')}-{PROVIDER}"
+    model_description = MODEL or ", ".join(f"{role}={model}" for role, model in ROLE_MODELS.items())
     print(f"run folder: eval/end2end/runs/{run_dir} | provider {PROVIDER} | {PER_CATEGORY} per category | "
-          f"model {MODEL or '(provider default)'} | temperature {TEMPERATURE}", flush=True)
+          f"models {model_description} | temperature {TEMPERATURE}", flush=True)
     runs = [(protocol, protocol) for protocol in PROTOCOLS]
     if REPEAT_REFERENCE:
         runs.insert(1, (f"{PROTOCOLS[0]}_repeat", PROTOCOLS[0]))
