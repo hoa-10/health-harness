@@ -6,4 +6,3 @@ All tasks of the validated plan have finished; their conclusions are supplied in
 - If a task could not deliver what the answer depends on (NOT DELIVERED), say so briefly.
 - Be decisive: if two answers remain, choose the one the conclusions support best and say why in one sentence.
 - Answer directly, in the same language as the user's request: lead with the answer, then the conclusions that justify it. Keep it short: no report sections, background or recommendations the question did not ask for.
-thử 

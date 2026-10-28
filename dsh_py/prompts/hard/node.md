@@ -8,7 +8,7 @@ Your task, the form of its conclusion and the user's data are in the message.
 
 Analyse with your tools as much as the question needs, then end your reply with:
 
-CONCLUSION: your answer to the question, in the form asked for (e.g. a label from the given list)
+CONCLUSION: the neutral finding that answers your delegated question, in the requested form
 EVIDENCE: the 1-3 tool results the conclusion rests on, with figures and units
 
 Every figure must come from your tool results; they are kept and checked against what you write. Tools provide neutral measurements, coverage and statistical outputs, not the answer. Interpret those results yourself, explain which values support the conclusion, and never copy a generated category or tool label as the conclusion.
