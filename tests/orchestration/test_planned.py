@@ -30,7 +30,7 @@ from dsh_py.engine.session.log import SessionLog
 from dsh_py.state import Budget, RunInput, RunState
 from tests.fixtures import daily, make_input
 from dsh_py.engine.tools import ToolRegistry
-from dsh_py.wearable.data import compact_input, parse_wearable_input
+from dsh_py.wearable.data import WearableBundle, compact_input, parse_wearable_input
 
 
 def task(id, agent, deps=(), must=("a checkable finding",)):
@@ -237,13 +237,15 @@ def new_state(task: str, tmp_path, config: RunConfig) -> RunState:
     )
 
 
-async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k", level="hard"):
+async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k", level="hard", options=None):
     monkeypatch.setattr(hpipe, "jev_decide", jev or fake_jev())
     seen: list[tuple[str, str, str]] = []
     llm = scripted(script, seen)
     session = SessionLog()
     cfg = config or RunConfig(max_parallel=1)
     state = new_state("Analyse my health this month", tmp_path, cfg)
+    if options:
+        state.input.data = WearableBundle(options=options)
     await run_planned(state, level=level, session=session, jev_api_key=jev_key, planner_llm=llm, node_llm=llm, writer_llm=llm,
                    make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg)
     return state, session, seen
@@ -392,6 +394,22 @@ async def test_unknown_agent_triggers_replan(tmp_path, monkeypatch):
     assert res.ok and res.plan.nodes[0]["agent"] == "cardio_agent"
     assert "nutrition_agent" in calls(seen, "planner")[1][0]
     assert stages(session)[:2] == ["plan/invalid", "plan/created"]
+
+
+async def test_answer_leakage_replan_uses_clean_context_instead_of_echoing_bad_plan(tmp_path, monkeypatch):
+    leaked = {"tasks": [task(
+        "heart", "cardio_agent", must=["Decide between option A and option B"],
+    )]}
+    res, session, seen = await run({
+        "planner": [json.dumps(leaked), json.dumps(ONE)],
+        "node": [node_reply(61.4)],
+        "writer": ["Resting HR averaged 61.4 bpm."],
+    }, tmp_path, monkeypatch, options={"A": "healthy pattern", "B": "adverse pattern"})
+
+    retry_prompt = calls(seen, "planner")[1][0]
+    assert res.ok and stages(session)[:2] == ["plan/invalid", "plan/created"]
+    assert "Decide between option A and option B" not in retry_prompt
+    assert "Do not delegate answer selection" in retry_prompt
 
 
 async def test_medium_level_plans_at_most_two_tasks_and_runs_at_its_level(tmp_path, monkeypatch):
