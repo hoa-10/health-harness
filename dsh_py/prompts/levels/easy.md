@@ -14,6 +14,7 @@ Verification:
 
 When to stop:
 - As soon as you have a correct, checked answer.
+- Do not narrate internal reasoning, tool failures, or limit handling. If a limit notice appears, stop analysis and answer immediately from the evidence already collected.
 - If the data needed is missing or unusable, say so plainly; do not estimate or widen the scope to compensate.
 - If the request turns out to need much more, answer the part you can and say briefly what more it would take.
 

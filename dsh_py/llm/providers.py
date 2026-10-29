@@ -269,11 +269,22 @@ class ResilientLlmClient:
         if self.event_sink is not None:
             self.event_sink(clean)
 
-    def for_role(self, role: str, temperature: float | None = None):
+    def for_role(
+        self,
+        role: str,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ):
         if role not in ROLES:
             raise ValueError(f"unknown LLM role {role!r}")
+        if max_tokens is not None and max_tokens <= 0:
+            raise ValueError("max_tokens must be positive or None")
         context_windows = [p.context_window for p in self.providers if p.context_window is not None]
-        output_limits = [p.max_tokens for p in self.providers if p.max_tokens is not None]
+        output_limits = [
+            min(limit for limit in (provider.max_tokens, max_tokens) if limit is not None)
+            for provider in self.providers
+            if provider.max_tokens is not None or max_tokens is not None
+        ]
         role_models = tuple(
             model
             for provider in self.providers
@@ -295,6 +306,10 @@ class ResilientLlmClient:
                     continue
 
                 models = provider.model_chains.get(role, (provider.models[role],))
+                reply_limit = min(
+                    (limit for limit in (provider.max_tokens, max_tokens) if limit is not None),
+                    default=None,
+                )
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
                     started = time.perf_counter()
@@ -306,7 +321,7 @@ class ResilientLlmClient:
                                 tools=tools,
                                 signal=signal,
                                 temperature=provider.temperature if temperature is None else temperature,
-                                max_tokens=provider.max_tokens,
+                                max_tokens=reply_limit,
                             ))
                     except Exception as exc:
                         reason = retryable_reason(exc)

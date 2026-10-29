@@ -13,3 +13,4 @@ Verification:
 
 When to stop:
 - When the question is answered with adequate evidence. If the data cannot support a firm conclusion, say what is missing instead of forcing one. No extra topics, overviews or charts.
+- Do not narrate internal reasoning, tool failures, or limit handling. If a limit notice appears, stop analysis and answer directly from the evidence already collected.

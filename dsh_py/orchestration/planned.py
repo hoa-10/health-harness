@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +60,20 @@ class RunConfig:
     max_verification_rounds: int = 1
     semantic_repair_enabled: bool = False
     provider_fallback_enabled: bool = True
+    # Per-response caps for the latency-oriented direct policies. Missing
+    # roles retain the provider's own cap; hard planning therefore keeps its
+    # full backend budget unless an experiment explicitly overrides it.
+    role_output_tokens: dict[str, int] = field(default_factory=lambda: {
+        "easy": 512,
+        "medium": 768,
+    })
 
     def __post_init__(self) -> None:
         if self.max_verification_rounds < 0:
             raise ValueError("max_verification_rounds must be non-negative")
+        unknown = set(self.role_output_tokens) - {"easy", "medium", "hard", "node"}
+        if unknown or any(value <= 0 for value in self.role_output_tokens.values()):
+            raise ValueError("role_output_tokens must contain known roles with positive limits")
 
 
 class PipelineFailure(RuntimeError):

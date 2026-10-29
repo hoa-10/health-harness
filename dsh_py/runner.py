@@ -132,7 +132,7 @@ async def run_task(
     )
 
     def role_llm(role: str):
-        return llm_client.for_role(role)
+        return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role))
 
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
