@@ -1,4 +1,4 @@
-"""Jev routing, provider behavior, and the runner's shared effort-level flow."""
+"""Jev routing, provider behavior, and tier-specific execution policies."""
 
 from __future__ import annotations
 import json
@@ -144,7 +144,7 @@ def _shared_flow_reply(system: str, answer: str = "done") -> str:
     return "CONCLUSION: supported result\nEVIDENCE: supplied input"
 
 
-async def test_runner_easy_uses_the_shared_pipeline_with_light_effort(tmp_path, monkeypatch):
+async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, monkeypatch):
     calls = []
     tier = "easy"
 
@@ -154,7 +154,7 @@ async def test_runner_easy_uses_the_shared_pipeline_with_light_effort(tmp_path, 
     async def fake_complete(self, req: LlmRequest):
         system = req.messages[0]["content"]
         calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []], "system": system})
-        return _text(_shared_flow_reply(system))
+        return _text("done")
 
     monkeypatch.setattr(runner, "classify_task", fake_classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
@@ -164,14 +164,35 @@ async def test_runner_easy_uses_the_shared_pipeline_with_light_effort(tmp_path, 
     assert result.tier == tier and result.answer == "done"
     assert result.error is None
     assert result.session[0].type == "route/decision"
-    executor = calls[-1]
+    executor = calls[0]
     assert executor["model"] == OPENROUTER_MODELS[tier]
     levels = runner.health_prompts.LEVELS
     assert all(call["system"].startswith(levels[tier]) for call in calls)
     assert all(levels[t] not in call["system"] for call in calls for t in levels if t != tier)
-    assert len(calls) == 3 and len(result.state.plan.nodes) == 1
-    node = result.state.nodes["analysis"]
-    assert node.agent == "code_agent" and node.status == "done" and node.tools == []
+    assert len(calls) == 1 and result.state.plan.nodes == []
+    assert "You are the planner" not in executor["system"]
+    node = result.state.nodes["direct"]
+    assert node.agent == "general_agent" and node.status == "done" and node.tools == []
+
+
+async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_complete(self, req: LlmRequest):
+        calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []],
+                      "system": req.messages[0]["content"]})
+        return _text("supported answer")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task("compare the periods", provider=openrouter("k"), tier="medium",
+                                   workspace=tmp_path, config=RunConfig(output_policy=False))
+
+    assert result.state.ok and result.answer == "supported answer"
+    assert result.state.budget.llm_calls == 1 and result.state.plan.nodes == []
+    assert len(calls) == 1 and calls[0]["model"] == OPENROUTER_MODELS["medium"]
+    assert calls[0]["system"].startswith(runner.health_prompts.LEVELS["medium"])
+    assert "You are the planner" not in calls[0]["system"]
+    assert result.state.nodes["direct"].agent == "general_agent"
 
 
 def test_providers(monkeypatch):
@@ -431,17 +452,17 @@ async def test_runner_without_jev_or_laya_fails_before_executor_llm(tmp_path, mo
     assert executor_calls == []
 
 
-async def test_easy_and_medium_runs_fill_the_same_run_state(tmp_path, monkeypatch):
+async def test_easy_direct_run_fills_the_shared_run_state(tmp_path, monkeypatch):
     async def complete(self, req):
-        return _text(_shared_flow_reply(req.messages[0]["content"]))
+        return _text("done")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("How many steps today?", provider=openrouter("k"), tier="easy", workspace=tmp_path)
     state = result.state
     assert state.input.tier == "easy" and state.input.task == "How many steps today?"
     assert state.input.clock.startswith("Current local date and time")
-    assert state.answer == "done" and state.ok and state.budget.llm_calls == 3
-    assert len(state.plan.nodes) == 1 and list(state.nodes) == ["analysis"] and state.withheld == ""
+    assert state.answer == "done" and state.ok and state.budget.llm_calls == 1
+    assert state.plan.nodes == [] and list(state.nodes) == ["direct"] and state.withheld == ""
 
 
 async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
