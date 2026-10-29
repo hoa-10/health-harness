@@ -50,7 +50,7 @@ async def run_direct(
                 request,
                 budget.wrap(llm),
                 make_registry,
-                hp.MULTIPLE_CHOICE if options else "",
+                hp.DIRECT_MULTIPLE_CHOICE if options else "",
                 state.input.output_format,
                 node_id=node.id,
                 session=session,
