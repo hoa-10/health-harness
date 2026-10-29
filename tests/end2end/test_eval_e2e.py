@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from eval.end2end.eval_e2e import (
+    load_routes,
     ablation_config,
     backend_trace,
     format_progress,
@@ -197,3 +198,17 @@ def test_protocol_comparison_pairs_questions_and_reports_noise(tmp_path):
     assert cp.flips(cp.load(ref), cp.load(full)) == (4, 2, 1)
     assert "flips 1 of 4" in text and "repaired 4 questions" in text
     assert cp.sign_test(2, 1) == 1.0 and cp.sign_test(10, 0) < 0.01
+
+
+def test_saved_routes_take_the_last_successful_jev_decision(tmp_path):
+    routes = tmp_path / "routes.csv"
+    routes.write_text("id,final_tier,error
+q1,hard,
+q1,easy,
+q2,medium,timeout
+q3,medium,
+q3,hard,boom
+",
+                      encoding="utf-8")
+    assert load_routes(routes) == {"q1": "easy", "q3": "medium"}
+    assert load_routes(tmp_path / "missing.csv") == {}
