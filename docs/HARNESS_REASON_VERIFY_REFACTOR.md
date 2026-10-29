@@ -16,7 +16,7 @@ Status: implemented (steps 0-5 of the sequence below); experiments partly run - 
 
 | Problem | Change | Expected effect |
 |---|---|---|
-| Different tiers currently enter different pipelines | Use one `plan -> analyze -> verify -> synthesize` state machine for every tier | Routing changes effort, never reasoning semantics |
+| Planning overhead dominates small requests | Route easy/medium to one bounded direct ReAct turn; reserve `plan -> analyze -> verify -> synthesize` for hard | Small requests avoid planner/writer round trips while hard requests retain decomposition |
 | A text-only reply currently ends the loop immediately | Add typed `analyze -> verify -> synthesize` transitions | Answers cannot bypass the configured verification policy |
 | Recovery only reacts to tool exceptions | Let verification return bounded semantic repair feedback | Repair unsupported, contradictory, or incomplete conclusions |
 | Final writer cannot repair a bad worker conclusion | Verify the evidence ledger before synthesis and rerun only affected work | Correct the source conclusion rather than polishing it |
@@ -26,20 +26,18 @@ Status: implemented (steps 0-5 of the sequence below); experiments partly run - 
 ## Target protocol
 
 ```text
-route/assess (selects effort only)
-    |
-    v
-plan -> analysis DAG -> evidence ledger -> verifier -> synthesis
-          ^                                  |
-          |----------- bounded repair -------|
+route/assess
+    |-- easy   -> direct ReAct (light prompt, <=2 tool calls, 512 tokens/response)
+    |-- medium -> direct ReAct (moderate prompt, <=4 tool calls, 768 tokens/response)
+    `-- hard   -> plan -> analysis DAG -> evidence ledger -> verifier -> synthesis
+                                      ^          |
+                                      `-- repair-'
 ```
 
-The routing agent estimates difficulty from the requested reasoning and available evidence,
-never from a dataset category name. Every tier uses the same phases and implementation. The tier
-only changes model/effort prompt and bounded resources (for example, task/step/token budgets), so
-easy work stays fast without becoming a separate direct path. When verification is enabled, every
-tier reaches the verifier; its effort prompt determines how terse or thorough the check is.
-Verification can request a bounded repair; it cannot create a new answer from no evidence.
+The router estimates difficulty from the requested reasoning and available evidence, never from a
+dataset category name. Easy and medium share the same direct coordinator but receive different
+system prompts and loop budgets. Hard alone pays for decomposition and bounded verification. All
+policies retain the same state, tool registry, logging, backend fallback, and safety rules.
 
 ### Verification contract
 
@@ -107,8 +105,8 @@ Run the same modes through 9Router and local Qwen 3.5 9B.
    environments, and generated evaluation outputs.
 1. Add config, usage accounting, phase/backend events, and tests; behavior remains legacy.
 2. Add the single resilient 9Router -> local-Qwen client and failure-injection tests.
-3. Unify every tier on the planned state machine and add the compact reasoning/evidence contract,
-   behind a flag.
+3. Add the compact reasoning/evidence contract and route only hard requests through the planned
+   state machine; easy/medium use a bounded direct policy.
 4. Add verifier, bounded semantic repair, and synthesis transitions, behind a flag.
 5. Add the ablation evaluator and run the frozen experiments.
 
@@ -118,7 +116,7 @@ is reverted independently and its result is retained in the experiment report.
 ## Progress
 
 Implemented, each behind its `RunConfig` flag (default `legacy`): usage/backend accounting, the
-9Router -> local-Qwen fallback client, one pipeline for every tier, the planner reasoning contract
+9Router -> local-Qwen fallback client, tier-specific execution policies, the planner reasoning contract
 (`WHY NEEDED` / `SUCCESS CHECK`), the fresh-context verifier and bounded semantic repair, and the
 frozen ablation protocols in `eval_e2e.py --protocol`.
 
@@ -148,10 +146,11 @@ must not be compared as a completed protocol.
 
 All alternative connected 9Router providers were screened without mixing them into the pinned run:
 Antigravity returned an individual-quota 429, Cline returned an authentication 401, Kiro returned a
-monthly-limit 402, and Xiaomi MiMo returned an insufficient-balance 402. The local checkout contains
-llama.cpp's Qwen 3.5 vocabulary fixture but no Qwen 3.5 9B model weights, and no local endpoint is
-listening. Therefore `verify_only`, `full`, and local-9B comparisons remain blocked by backend
-availability, not by a harness crash. The result files are resumable with the same pinned mapping.
+monthly-limit 402, and Xiaomi MiMo returned an insufficient-balance 402. Qwen 3.5 9B Q4_K_M was
+subsequently found in the Hugging Face cache and served successfully with llama.cpp at 16k context.
+The six-question local smoke scored 4/6; convergence changes removed the one unanswered result and
+reduced the latest combined mean from 186 to about 136 seconds/question without changing accuracy.
+This is smoke evidence only; it does not replace the frozen paired ablation.
 
 ### General protocol defects found after the pinned pilot
 

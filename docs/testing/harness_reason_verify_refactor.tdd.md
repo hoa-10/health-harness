@@ -4,9 +4,9 @@
 
 Source plan: `docs/HARNESS_REASON_VERIFY_REFACTOR.md`.
 
-As a harness operator, I want every effort tier to use one bounded analysis protocol, produce
-independent worker evidence, and recover from provider/tool failures without benchmark-specific
-rules, so that quality, latency and failures can be compared reproducibly.
+As a harness operator, I want routing to select a bounded execution policy: direct execution for
+easy/medium requests and planned, independently verified work for hard requests. The policies must
+remain general, observable, and free of benchmark-specific rules.
 
 ## Recent task evidence
 
@@ -17,6 +17,9 @@ rules, so that quality, latency and failures can be compared reproducibly.
 | Analysis workers do not receive the multiple-choice options, while planner/verifier/writer retain them | Targeted test failed because `analysis_request` did not exist at commit `3cfaed6` | Targeted test passed; full suite passed at commit `6598db1` | Unit/interface |
 | Worker prompts request neutral findings rather than labels from an answer list | Prompt-contract test failed on the label cue at commit `63d9383` | Targeted test passed; full suite passed at commit `b837e8c` | Prompt regression |
 | Planner tasks name required signals/scope without prescribing tools, thresholds or label scales | Prompt-contract test failed on the contradictory “name no metrics” instruction at commit `fd90c60` | Targeted test passed; full suite passed at commit `4725820` | Prompt regression |
+| Easy and medium skip planner/writer round trips while hard retains the planned pipeline | Three direct-policy tests failed and the hard control passed at commit `e3cea4c` | Targeted tests and the full suite passed at commit `ba6cce8` | Unit/integration |
+| Direct response limits respect routed effort and never exceed the provider cap | Three output-budget tests failed at commit `592b251` | Targeted tests and the full suite passed at commit `7b9dff8` | Unit/integration |
+| A capped direct multiple-choice response exposes its answer before an explanation can be truncated | Prompt-contract test failed at commit `46e6953` | Targeted test and the full suite passed at commit `c1a429f` | Prompt regression |
 
 Validation command for each GREEN checkpoint:
 
@@ -24,7 +27,7 @@ Validation command for each GREEN checkpoint:
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest result: `281 passed, 1 warning in 11.55s`. The warning is the existing Windows asyncio
+Latest result: `282 passed, 1 warning in 12.38s`. The warning is the existing Windows asyncio
 `_ProactorBasePipeTransport.__del__` unraisable warning in `tests/evidence/test_evidence.py`; no test
 is skipped or disabled.
 
@@ -34,11 +37,15 @@ is skipped or disabled.
 - A repeat has only 7/16 rows because GitHub rate-limited the account; it is not treated as a
   completed comparison.
 - 9Router alternatives were rejected by quota/auth/balance preflight failures before evaluation.
-- Local Qwen 3.5 9B cannot be evaluated until an actual model weight file and endpoint are present.
-- The three recent protocol fixes therefore remain behind the same acceptance rule: rerun the pinned
-  legacy/reasoning/verify/full protocols, compare paired fixes and regressions against the completed
-  legacy-repeat noise floor, and retain only improvements that generalize to the local 9B backend.
+- Local Qwen 3.5 9B Q4_K_M was found in the Hugging Face cache and served with llama.cpp at a stable
+  16,384-token context on the 6 GB GPU (about 6-7 generated tokens/second).
+- Six-question tier-policy smoke: 4/6 correct. Before convergence fixes it had one unanswered run and
+  averaged 186 seconds/question. Reusing the unchanged two hard results and the latest four direct
+  results gives 4/6 correct, zero unanswered runs, and about 136 seconds/question. Easy fell from
+  227 to 58 seconds/question. The sample is diagnostic only, not an accuracy estimate.
+- The remaining acceptance gate is a larger paired run on both the pinned strong backend and local
+  Qwen; hard quality (1/2 in this smoke) and medium latency remain open problems.
 
 Coverage was not reported because this repository does not currently configure a coverage runner;
-the complete 280-test regression suite is the recorded evidence. Adding coverage infrastructure is
+the complete 282-test regression suite is the recorded evidence. Adding coverage infrastructure is
 a follow-up, not a fabricated result.
