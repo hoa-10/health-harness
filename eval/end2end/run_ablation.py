@@ -11,6 +11,7 @@ questions are skipped.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -64,6 +65,10 @@ def run_protocol(run_dir: str, name: str, protocol: str) -> None:
     done = subprocess.run(command, cwd=ROOT, env=env)
     if done.returncode != 0:
         sys.exit(f"{name} stopped (exit {done.returncode}); fix the cause and rerun with ABLATION_RUN_DIR={run_dir}")
+    rows = [json.loads(line) for line in (HERE / results).read_text(encoding="utf-8").splitlines() if line.strip()]
+    if rows and not any(r.get("llm_calls") for r in rows):   # a setup error, not a model result
+        sys.exit(f"{name}: no question reached the model ({rows[0].get('failure')}); fix it, then delete "
+                 f"{results} and rerun")
 
 
 def main() -> None:

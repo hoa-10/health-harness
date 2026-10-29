@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import hashlib
 import json
 import math
@@ -29,6 +30,9 @@ from dsh_py.runner import provider_by_name, run_task  # noqa: E402
 HERE = Path(__file__).parent
 WORK = HERE / "work"
 DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_test.parquet")))
+# Jev's saved decisions (eval/eval_router.py): a routed question skips the live Jev call, so nodes without
+# Internet run the same tiers; a question without a saved route is routed live
+ROUTES = Path(os.environ.get("E2E_ROUTES", str(ROOT / "eval" / "router_results.csv")))
 CONTEXT_TOKENS = int(os.environ.get("E2E_CONTEXT_TOKENS", "32768"))   # the server's context window
 OUTPUT_TOKENS = 3072          # room left for the direct mode's chain of thought + answer
 PAPER = {   # WearableQA paper, CoT accuracy (%) on the full set: reference points for the report
@@ -85,7 +89,9 @@ def load_sample(per_category: int) -> list[dict]:
     for cat, rs in by_cat.items():
         random.Random(f"{cat}-0").shuffle(rs)
     cats = sorted(by_cat)
-    return [by_cat[c][i] for i in range(per_category) for c in cats if i < len(by_cat[c])]
+    routes = load_routes(ROUTES)
+    return [{**by_cat[c][i], "tier": routes.get(by_cat[c][i]["id"])}
+            for i in range(per_category) for c in cats if i < len(by_cat[c])]
 
 
 # ---------------------------------------------------------------- the two modes
@@ -164,6 +170,14 @@ def backend_trace(session) -> tuple[list[dict], dict | None]:
     return attempts, actual
 
 
+def load_routes(path: Path) -> dict[str, str]:
+    """Question id -> tier of its last successful saved Jev decision."""
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8", newline="") as f:
+        return {r["id"]: r["final_tier"] for r in csv.DictReader(f) if not r.get("error") and r.get("final_tier")}
+
+
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
                       inner_parallel: int = 1, protocol: str = "legacy") -> dict:
     t = time.time()
@@ -171,7 +185,7 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
     # never delegates tier selection to the executor model.
     config = ablation_config(protocol, max_parallel=inner_parallel, literature_search=not offline)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
-                         use_jev=True,
+                         use_jev=True, tier=row.get("tier"),
                          config=config)
     s = res.state
     attempts, actual_backend = backend_trace(res.session)
