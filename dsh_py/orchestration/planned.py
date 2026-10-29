@@ -503,7 +503,7 @@ async def run_planned(
                 record_attempt(1, None, e.problems)
                 trace("plan/invalid", attempt=1, problems=e.problems)
                 text = await call_planner(planner_input + "\n\n" + hp.REPLAN.substitute(
-                    problems="\n".join(f"- {p}" for p in e.problems), plan=text))
+                    problems="\n".join(f"- {p}" for p in e.problems)))
                 try:
                     nodes = validate_plan(text)
                 except PlanError as e2:

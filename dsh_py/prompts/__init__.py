@@ -91,10 +91,7 @@ PLANNER_REASONING = (
 REPLAN = Template("""Your previous plan was rejected. Problems found:
 $problems
 
-Previous plan:
-$plan
-
-Produce a corrected plan for the same request, fixing every problem above. Reply with the plan only, in the same labelled format (TASK:, AGENT:, DEPENDS ON:, QUESTION:).""")
+Start over from the original request; do not quote or reuse the rejected plan. Do not delegate answer selection or copy option labels or answer text into worker tasks. Produce a corrected neutral plan that fixes every problem above. Reply with the plan only, in the same labelled format (TASK:, AGENT:, DEPENDS ON:, QUESTION:).""")
 NODE_RETRY = Template("""Your previous attempt at this task gave no usable reply:
 $problems
 
