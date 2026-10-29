@@ -249,4 +249,6 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
     assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
     assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
+    assert "Begin your final response" in seen["system"]
+    assert "End your reply" not in seen["system"]
     assert result.state.choice == "A" and result.state.input.data.end == END
