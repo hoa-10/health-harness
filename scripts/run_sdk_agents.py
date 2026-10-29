@@ -536,7 +536,7 @@ async def _run_codex_turn(
     handle = await thread.turn(prompt, sandbox=sandbox)
     try:
         return await asyncio.wait_for(handle.run(), timeout=timeout_seconds)
-    except TimeoutError as exc:
+    except asyncio.TimeoutError as exc:  # Python 3.10: not the builtin TimeoutError
         interrupt_error: Exception | None = None
         try:
             await asyncio.wait_for(
