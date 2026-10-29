@@ -1,4 +1,4 @@
-"""Task runner: Jev selects effort, then every tier runs the same agent pipeline.
+"""Task runner: Jev selects effort, then a tier-specific execution policy.
 
     # local Qwen (llama-server) for the models; Jev via OpenRouter if OPENROUTER_API_KEY is set
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=local_qwen())
@@ -6,9 +6,9 @@
     result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=openrouter())
     print(result.tier, result.answer)
 
-The tier changes only the effort prompt, model role, and bounded resources. Easy, medium and hard
-all use the planned pipeline (dsh_py/orchestration/planned.py): plan, analysis, optional verification,
-then synthesis. Every run writes into one RunState (dsh_py/state.py).
+Easy and medium run one bounded direct agent, with medium allowed more analysis tools. Hard uses the
+planned pipeline (dsh_py/orchestration/planned.py): plan, analysis, optional verification, then
+synthesis. Every policy writes into one RunState (dsh_py/state.py).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Collection
 
 from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
+from dsh_py.orchestration.direct import run_direct
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
@@ -187,20 +188,29 @@ async def run_task(
             registry.register(definition)
         return registry
 
-    # 2. One state machine for every tier. Routing affects only effort prompt,
-    # model role, and bounded resources; it never selects a different flow.
-    await run_planned(
-        state,
-        level=tier,
-        session=session,
-        jev_api_key=jev_key,
-        planner_llm=role_llm(tier),
-        node_llm=role_llm("node"),
-        writer_llm=role_llm(tier),
-        make_registry=make_registry,
-        # Never send more concurrent requests than the backend serves (llama-server -np 1).
-        config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-    )
+    # 2. Routing selects an execution policy as well as effort. Small requests
+    # avoid planner and writer round trips; only hard requests pay for a plan.
+    if tier in {"easy", "medium"}:
+        await run_direct(
+            state,
+            level=tier,
+            session=session,
+            llm=role_llm(tier),
+            make_registry=make_registry,
+        )
+    else:
+        await run_planned(
+            state,
+            level=tier,
+            session=session,
+            jev_api_key=jev_key,
+            planner_llm=role_llm(tier),
+            node_llm=role_llm("node"),
+            writer_llm=role_llm(tier),
+            make_registry=make_registry,
+            # Never send more concurrent requests than the backend serves (llama-server -np 1).
+            config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
+        )
     state.choice = _choice(state)
     return TaskResult(state=state, session=session)
 

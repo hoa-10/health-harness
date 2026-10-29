@@ -4,8 +4,8 @@ Each agent is one AgentSpec: what the planner is told it does, its own tools and
 those tools may touch (its domain is its permission); its system prompt is its file in
 prompts/specialists/ when it has one, else the shared ROLE. `run_agent` runs any of them on the
 engine core (engine/agent: ReactLoopAgent via run_subagent) with the run's effort level in
-front of its prompt. The unified planned pipeline (orchestration/planned.py) gives each task
-of every level's plan to the agent the planner picked; the level changes bounded effort only.
+front of its prompt. Easy and medium use the general agent directly; the hard planned pipeline
+(orchestration/planned.py) gives each task to the specialist selected by its planner.
 
 A worker replies in plain text (`parse_worker_reply`); the tool results it got are collected
 by code (`tool_facts`), which is what the numbers of the final answer are checked against.
@@ -85,7 +85,7 @@ EVIDENCE = "evidence_agent"
 GENERAL = "general_agent"
 WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker evidence
 
-# Hard convergence budgets per worker turn. The final model step gets no tools.
+# Hard convergence budgets for direct turns and planned workers. The final hard writer gets no tools.
 LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
     "easy": LoopBudget(max_steps=3, max_tool_calls=2, max_tool_errors=1, max_no_progress_steps=1),
     "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),

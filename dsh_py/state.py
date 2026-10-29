@@ -13,7 +13,8 @@
 It keeps what a run decided and concluded, not how: raw tool results, prompts and
 every message stay in the session log. Only orchestration code writes to it (runner,
 planned pipeline); an agent gets its input and returns its reply, which the coordinator
-commits, so parallel branches never race. Every effort level records one node per planned task.
+commits, so parallel branches never race. Direct policies record one ``direct`` node;
+the hard policy records one node per planned task.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ class PlanState:
 
 @dataclass
 class NodeState:
-    """One agent run: a task of the plan, or the easy level's single agent."""
+    """One agent run: a task of the hard plan, or a direct easy/medium agent."""
     id: str
     agent: str
     question: str                            # what it was asked

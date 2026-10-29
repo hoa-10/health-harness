@@ -134,16 +134,6 @@ def _text(t: str) -> LlmResponse:
     return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": t}]})
 
 
-def _shared_flow_reply(system: str, answer: str = "done") -> str:
-    if "You are the planner" in system:
-        return json.dumps({"tasks": [{"id": "analysis", "agent": "code_agent", "depends_on": [],
-                                      "instructions": "Answer the request.",
-                                      "must_report": ["a supported conclusion"]}]})
-    if "All tasks of the validated plan have finished" in system:
-        return answer
-    return "CONCLUSION: supported result\nEVIDENCE: supplied input"
-
-
 async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, monkeypatch):
     calls = []
     tier = "easy"
@@ -348,8 +338,7 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
         calls.append((self.base_url, request.model))
         if self.base_url == primary.base_url:
             raise LlmRequestError("HTTP 503: upstream unavailable")
-        system = request.messages[0]["content"]
-        return _text(_shared_flow_reply(system, "fallback answer"))
+        return _text("fallback answer")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr(runner, "local_qwen", lambda: fallback)
@@ -360,11 +349,11 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
     )
 
     assert result.answer == "fallback answer"
-    assert calls == [(primary.base_url, "remote-model"), *[(fallback.base_url, "qwen-9b")] * 3]
+    assert calls == [(primary.base_url, "remote-model"), (fallback.base_url, "qwen-9b")]
     attempts = [event for event in result.session.events if event.type == "llm/attempt"]
     assert [(event.provider, event.outcome) for event in attempts].count(("9router", "failure")) == 1
-    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "skipped")) == 2
-    assert [(event.provider, event.outcome) for event in attempts].count(("local-qwen", "success")) == 3
+    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "skipped")) == 0
+    assert [(event.provider, event.outcome) for event in attempts].count(("local-qwen", "success")) == 1
 
 
 async def test_make_llm_falls_back_after_rate_limit(monkeypatch):
@@ -466,11 +455,7 @@ async def test_easy_direct_run_fills_the_shared_run_state(tmp_path, monkeypatch)
 
 
 async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
-    async def complete(self, req):            # planner succeeds; its worker keeps calling a tool forever
-        if "You are the planner" in req.messages[0]["content"]:
-            return _text(json.dumps({"tasks": [{"id": "analysis", "agent": "activity_agent", "depends_on": [],
-                                                 "instructions": "Answer the request.",
-                                                 "must_report": ["a supported conclusion"]}]}))
+    async def complete(self, req):            # direct agent keeps calling the same tool forever
         return LlmResponse(message={"role": "assistant", "content": [{
             "type": "tool-call", "id": "c", "name": "get_window", "arguments": '{"metric": "steps"}'}]})
 
@@ -479,11 +464,11 @@ async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
                                    config=runner.RunConfig(max_llm_calls=3))
     # The first failure gets one bounded self-healing model turn. Repeating the
     # exact failed call is then denied and the final call must conclude.
-    assert not result.state.ok and "no task produced" in result.error and result.state.budget.llm_calls == 3
-    assert result.state.nodes["analysis"].status == "failed"
+    assert not result.state.ok and "direct agent stopped" in result.error
+    assert result.state.budget.llm_calls <= 3 and result.state.nodes["direct"].status == "failed"
     # Both attempts remain in the audit trace; the second is denied by the
     # repeated-call guard before the tool body can execute.
-    assert result.state.nodes["analysis"].tools == ["get_window", "get_window"]
+    assert result.state.nodes["direct"].tools == ["get_window", "get_window"]
 
 
 async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, monkeypatch):
@@ -497,13 +482,13 @@ async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, mo
 
     async def complete(self, req):
         executor_prompts.append(req.messages[0]["content"])
-        return _text(_shared_flow_reply(req.messages[0]["content"]))
+        return _text("done")
 
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, use_jev=False)
     assert result.tier == "easy" and result.decision["model"] == "laya"
-    assert route_keys == ["laya"] and len(executor_prompts) == 3
+    assert route_keys == ["laya"] and len(executor_prompts) == 1
     assert "Tiers:" not in executor_prompts[0]
 
 

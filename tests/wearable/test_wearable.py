@@ -239,7 +239,7 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
             seen["tools"] = [t["name"] for t in req.tools or []]
             seen["system"] = system
             seen["user"] = json.dumps(req.messages[-1]["content"])
-            reply = "CONCLUSION: mean RHR is 61\nEVIDENCE: supplied records"
+            reply = "Mean RHR is 61.\nAnswer: A"
         return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": reply}]})
 
     monkeypatch.setattr(runner, "classify_task", classify)
@@ -248,5 +248,5 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
                                    config=runner.RunConfig(output_policy=False))
     assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
-    assert seen["tools"] == list(runner.health_agents.AGENTS["cardio_agent"].tools)
+    assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
     assert result.state.choice == "A" and result.state.input.data.end == END
