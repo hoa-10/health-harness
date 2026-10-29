@@ -143,7 +143,8 @@ async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, mo
 
     async def fake_complete(self, req: LlmRequest):
         system = req.messages[0]["content"]
-        calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []], "system": system})
+        calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []], "system": system,
+                      "max_tokens": req.max_tokens})
         return _text("done")
 
     monkeypatch.setattr(runner, "classify_task", fake_classify)
@@ -161,6 +162,8 @@ async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, mo
     assert all(levels[t] not in call["system"] for call in calls for t in levels if t != tier)
     assert len(calls) == 1 and result.state.plan.nodes == []
     assert "You are the planner" not in executor["system"]
+    assert executor["max_tokens"] == 512
+    assert "Do not narrate" in executor["system"]
     node = result.state.nodes["direct"]
     assert node.agent == "general_agent" and node.status == "done" and node.tools == []
 
@@ -170,7 +173,7 @@ async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, mon
 
     async def fake_complete(self, req: LlmRequest):
         calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []],
-                      "system": req.messages[0]["content"]})
+                      "system": req.messages[0]["content"], "max_tokens": req.max_tokens})
         return _text("supported answer")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
@@ -181,6 +184,7 @@ async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, mon
     assert result.state.budget.llm_calls == 1 and result.state.plan.nodes == []
     assert len(calls) == 1 and calls[0]["model"] == OPENROUTER_MODELS["medium"]
     assert calls[0]["system"].startswith(runner.health_prompts.LEVELS["medium"])
+    assert calls[0]["max_tokens"] == 768
     assert "You are the planner" not in calls[0]["system"]
     assert result.state.nodes["direct"].agent == "general_agent"
 
@@ -192,6 +196,26 @@ def test_providers(monkeypatch):
     local = local_qwen()
     assert local.base_url == "http://127.0.0.1:8080/v1" and local.max_parallel == 1
     assert set(local.models) == set(ROLES) and len(set(local.models.values())) == 1
+
+
+@pytest.mark.asyncio
+async def test_role_output_cap_is_applied_without_exceeding_provider_limit(monkeypatch):
+    provider = LlmProvider(
+        name="test", base_url="http://test/v1", api_key="k",
+        models=dict.fromkeys(ROLES, "model"), max_tokens=600,
+    )
+    seen = []
+
+    async def complete(self, request):
+        seen.append(request.max_tokens)
+        return _text("done")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    client = ResilientLlmClient([provider])
+    await client.for_role("easy", max_tokens=512)([], [], None)
+    await client.for_role("medium", max_tokens=768)([], [], None)
+
+    assert seen == [512, 600]
 
 
 def test_nine_router_provider_reads_environment_without_hardcoding_secret(monkeypatch):
