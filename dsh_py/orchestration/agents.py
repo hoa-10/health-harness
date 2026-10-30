@@ -73,7 +73,7 @@ SUBAGENTS.register("dashboard_agent", AgentSpec(
     (), ALL_METRICS, prompt_file=True, planner_visible=False))
 SUBAGENTS.register("general_agent", AgentSpec(
     "Handles a small, direct wearable-data question with a focused measurement.",
-    (*_A, *_B, *RAW_RELATIONSHIP_TOOLS), ALL_METRICS,
+    (*_A, *_B, *RAW_RELATIONSHIP_TOOLS, "run_python"), ALL_METRICS,
     planner_visible=False, plan_allowed=False))
 
 # Read-only compatibility mapping for external callers while the registry is

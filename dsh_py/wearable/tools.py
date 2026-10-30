@@ -298,8 +298,9 @@ def create_wearable_tools(
         "get_baselines": ("History baselines (median, nMAD, usual range) for each metric. Use when several metrics' "
                           "personal historical baselines are needed together.",
                           MetricsArg, lambda a: an.get_baselines(data(), many(a.metrics))),
-        "run_python": ("Run Python code in your sandboxed work directory (fallback for computations no other tool covers). "
-                       "Use when the required calculation cannot be expressed by the standard read-only tools.",
+        "run_python": ("Run Python code in your sandboxed work directory against data.json. Use when multi-step "
+                       "arithmetic, robust statistics, counts, or transformations over daily values are required and "
+                       "a standard read-only tool does not return the result; do not calculate long lists mentally.",
                        PythonArgs, run_python),
     }
 

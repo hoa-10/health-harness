@@ -36,6 +36,7 @@ def test_agents_do_not_receive_benchmark_calibrated_or_answer_matching_tools():
     assert exposed.isdisjoint(ha.EXCLUDED_BENCHMARK_TOOLS)
     assert set(ha.RAW_RELATIONSHIP_TOOLS) <= set(ha.AGENTS["correlation_agent"].tools)
     assert set(ha.RAW_RELATIONSHIP_TOOLS) <= set(ha.AGENTS[ha.GENERAL].tools)
+    assert "run_python" in ha.AGENTS[ha.GENERAL].tools
     assert ha.WRITER_TOOLS == ()
 
 
