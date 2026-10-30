@@ -553,3 +553,74 @@ async def test_thinking_allowance_is_added_on_top_of_the_reply_cap(monkeypatch):
     await client.for_role("easy", max_tokens=512)([], [], None)
     await client.for_role("hard")([], [], None)
     assert seen == [512 + 4096, 2048 + 4096]
+
+
+# --- API key rotation --------------------------------------------------------------------------------------
+
+def test_iteracompute_collects_every_configured_key_once(monkeypatch):
+    monkeypatch.delenv("ITERACOMPUTE_API_KEY", raising=False)
+    monkeypatch.delenv("ITERA_API_KEY", raising=False)
+    monkeypatch.setenv("itera_api_key", "k1")
+    monkeypatch.setenv("ITERACOMPUTE_API_KEYS", "k2, k3")
+    monkeypatch.setenv("SDK_AGENT_API_KEYS", "k3,k4")
+    provider = iteracompute()
+    assert provider.api_key == "k1" and provider.api_keys == ("k1", "k2", "k3", "k4")
+
+
+@pytest.mark.asyncio
+async def test_a_key_out_of_quota_is_replaced_by_the_next_and_stays_out(monkeypatch):
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "_SPENT_KEYS", set())
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"),
+                           extra_api_keys=("k2", "k3"))
+    used = []
+
+    async def complete(self, request):
+        used.append(self.api_key)
+        if self.api_key == "k1":
+            raise LlmRequestError('HTTP 402: {"error":{"message":"Monthly token quota exhausted"}}')
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    events = []
+    reply = await ResilientLlmClient([provider], event_sink=events.append).for_role("easy")([], [], None)
+    assert reply.message["content"][0]["text"] == "ok" and used == ["k1", "k2"]
+    assert not any("k1" in json.dumps(e) for e in events)          # keys never reach the logs
+    await ResilientLlmClient([provider]).for_role("easy")([], [], None)   # a later run skips the spent key
+    assert used == ["k1", "k2", "k2"]
+
+
+@pytest.mark.asyncio
+async def test_when_every_key_is_spent_the_error_says_quota_exhausted(monkeypatch):
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "_SPENT_KEYS", set())
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"),
+                           extra_api_keys=("k2",))
+
+    async def complete(self, request):
+        raise LlmRequestError("HTTP 401: invalid_api_key")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    with pytest.raises(LlmRequestError, match="quota exhausted") as error:
+        await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+    assert "k1" not in str(error.value) and "k2" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_rate_limit_does_not_spend_the_key(monkeypatch):
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "_SPENT_KEYS", set())
+    monkeypatch.setattr(providers, "TRANSIENT_RETRY_DELAY", 0)
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"),
+                           extra_api_keys=("k2",))
+    used = []
+
+    async def complete(self, request):
+        used.append(self.api_key)
+        if len(used) == 1:
+            raise LlmRequestError("HTTP 429: rate limit, retry later")
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+    assert used == ["k1", "k1"] and providers._SPENT_KEYS == set()
