@@ -1,0 +1,21 @@
+"""scripts/run_harness.py: the no-argument harness run over every WearableQA question."""
+
+from scripts import run_harness
+
+
+def test_default_run_covers_every_question_offline_and_resumes_one_file_per_provider(monkeypatch):
+    monkeypatch.delenv("HARNESS_PROVIDER", raising=False)
+    monkeypatch.delenv("HARNESS_WORKERS", raising=False)
+    args = run_harness.eval_args()
+    assert args[args.index("--per-category") + 1] == str(run_harness.EVERY_QUESTION)
+    assert "--offline" in args and args[args.index("--modes") + 1] == "harness"
+    assert args[args.index("--results") + 1].endswith("work_runs/harness_wearableqa_local.jsonl")
+    assert args[args.index("--workers") + 1] == "1"
+
+
+def test_provider_and_workers_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("HARNESS_PROVIDER", "itera")
+    monkeypatch.setenv("HARNESS_WORKERS", "6")
+    args = run_harness.eval_args()
+    assert args[args.index("--results") + 1].endswith("harness_wearableqa_itera.jsonl")
+    assert args[args.index("--workers") + 1] == "6"
