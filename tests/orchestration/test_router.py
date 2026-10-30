@@ -16,6 +16,7 @@ from dsh_py.llm.providers import (
     OPENROUTER_MODELS,
     ROLES,
     ResilientLlmClient,
+    iteracompute,
     make_llm,
     nine_router,
     provider_by_name,
@@ -196,6 +197,31 @@ def test_providers(monkeypatch):
     local = local_qwen()
     assert local.base_url == "http://127.0.0.1:8080/v1" and local.max_parallel == 1
     assert set(local.models) == set(ROLES) and len(set(local.models.values())) == 1
+
+
+def test_iteracompute_provider_reads_key_and_uses_qwen38_without_hardcoded_secret(monkeypatch):
+    monkeypatch.delenv("ITERACOMPUTE_API_KEY", raising=False)
+    monkeypatch.setenv("itera_api_key", "test-itera-key")
+    monkeypatch.delenv("ITERACOMPUTE_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("ITERACOMPUTE_MAX_PARALLEL", raising=False)
+
+    provider = iteracompute()
+
+    assert provider.name == "iteracompute"
+    assert provider.base_url == "https://api.iteracompute.com/v1"
+    assert set(provider.models.values()) == {"qwen/qwen3.8-27b"}
+    assert provider.context_window == 131072
+    assert provider.max_tokens == 2048 and provider.max_parallel == 2
+    assert provider.extra_body == {"reasoning": False}
+    assert provider_by_name("itera") == provider
+
+
+def test_iteracompute_provider_requires_key(monkeypatch):
+    monkeypatch.delenv("ITERACOMPUTE_API_KEY", raising=False)
+    monkeypatch.delenv("ITERA_API_KEY", raising=False)
+    monkeypatch.delenv("itera_api_key", raising=False)
+    with pytest.raises(ValueError, match="IteraCompute API key"):
+        iteracompute()
 
 
 @pytest.mark.asyncio
