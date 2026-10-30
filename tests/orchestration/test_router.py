@@ -212,7 +212,7 @@ def test_iteracompute_provider_reads_key_and_uses_qwen38_without_hardcoded_secre
     assert set(provider.models.values()) == {"qwen/qwen3.8-27b"}
     assert provider.context_window == 131072
     assert provider.max_tokens == 2048 and provider.max_parallel == 2
-    assert provider.extra_body == {"reasoning": False}
+    assert provider.extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
     assert provider_by_name("itera") == provider
 
 

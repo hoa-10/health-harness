@@ -181,7 +181,9 @@ def iteracompute(
         # The service allows 8192, but the harness deliberately keeps each
         # phase bounded. Override only for a controlled experiment.
         max_tokens=int(os.environ.get("ITERACOMPUTE_MAX_TOKENS", "2048")),
-        extra_body={"reasoning": False},
+        # Qwen's model-specific switch. IteraCompute documents this exact
+        # Chat Completions field; a generic ``reasoning=False`` is ignored.
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )
 
 
