@@ -25,11 +25,11 @@ def test_neutral_harmness_run_uses_an_isolated_result_file():
     assert USE_JEV is True  # prefer Jev; runner falls back to Laya, never executor self-routing
 
 
-def test_runtime_environment_can_select_nine_router(monkeypatch):
-    monkeypatch.setenv("HARNESS_PROVIDER", "9router")
+def test_runtime_environment_can_select_iteracompute(monkeypatch):
+    monkeypatch.setenv("HARNESS_PROVIDER", "itera")
     monkeypatch.setattr(run_vague_qa, "provider_by_name", lambda name: name)
 
-    assert run_vague_qa.configured_provider() == "9router"
+    assert run_vague_qa.configured_provider() == "itera"
 
 
 def test_query_metric_aggregates_over_an_inclusive_range():
@@ -107,7 +107,8 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
 
     import dsh_py.runner as runner
     from dsh_py.engine.agent.loop import LlmResponse
-    from dsh_py.llm import DeepSeekAdapter, openrouter
+    from tests.fixtures import fake_provider
+    from dsh_py.llm import DeepSeekAdapter
 
     seen: dict = {}
 
@@ -131,7 +132,7 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
     rows = [{"user_id": 1, "date": date(2025, 3, d), "steps": 1000.0 * d} for d in range(1, 11)]
     item = {"id": "x", "user_id": 1, "today": "2025-03-05", "question": "Hôm qua tôi đi bao nhiêu bước?",
             "options": {"A": "4.000 bước", "B": "5.000 bước"}}
-    result = await runner.run_task(task_text(item, rows), provider=openrouter("k"), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(task_text(item, rows), provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    now=datetime(2025, 3, 5, 9, 0), data_window=False, output_format="METRIC: x")
     assert {"query_metric", "compare_ranges", "trend_range"} <= set(seen["tools"])
     assert "METRIC: x" in seen["system"] and "Analysis window" not in seen["prompt"]

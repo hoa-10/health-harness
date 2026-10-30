@@ -30,7 +30,7 @@ from dsh_py.runner import provider_by_name, run_task  # noqa: E402
 HERE = Path(__file__).parent
 WORK = HERE / "work"
 DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_test.parquet")))
-# Jev's saved decisions (eval/eval_router.py): a routed question skips the live Jev call, so nodes without
+# Jev's saved decisions (eval/router_results.csv): a routed question skips the live Jev call, so nodes without
 # Internet run the same tiers; a question without a saved route is routed live
 ROUTES = Path(os.environ.get("E2E_ROUTES", str(ROOT / "eval" / "router_results.csv")))
 # Qwen's guidance for thinking mode (T=0.6; greedy decoding makes the reasoning loop)
@@ -104,9 +104,9 @@ class InfraError(RuntimeError):
 def is_provider_exhaustion(message: str | None) -> bool:
     """Return true when no upstream model can currently serve the request.
 
-    9Router itself can keep returning HTTP 200 from ``/models`` while every
-    connected account is out of quota. Those failures are infrastructure
-    outages, not benchmark answers, and therefore must never be scored wrong.
+    A provider can keep returning HTTP 200 from ``/models`` while its quota
+    is exhausted. Those failures are infrastructure outages, not benchmark
+    answers, and therefore must never be scored wrong.
     """
     text = (message or "").lower()
     return any(marker in text for marker in (
@@ -118,8 +118,7 @@ def is_provider_exhaustion(message: str | None) -> bool:
 
 async def server_up(provider) -> bool:
     try:
-        # 9Router builds a large live model catalog; provider refreshes can make
-        # /models exceed five seconds even while chat completions are healthy.
+        # /models can be slow on a busy provider even while chat completions are healthy.
         async with httpx.AsyncClient(timeout=15) as c:
             r = await c.get(provider.base_url + "/models", headers={"Authorization": f"Bearer {provider.api_key}"})
             return r.status_code == 200
@@ -149,7 +148,6 @@ def ablation_config(name: str, *, max_parallel: int = 1,
         verification_enabled=verification,
         semantic_repair_enabled=repair,
         max_verification_rounds=1,
-        provider_fallback_enabled=False,   # a fallback answer would mix backends inside one protocol
     )
 
 

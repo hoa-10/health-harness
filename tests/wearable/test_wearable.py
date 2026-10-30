@@ -11,13 +11,13 @@ import pytest
 
 import dsh_py.runner as runner
 from dsh_py.engine.agent.loop import LlmResponse
-from dsh_py.llm import DeepSeekAdapter, openrouter
+from dsh_py.llm import DeepSeekAdapter
 from dsh_py.orchestration.router import RouteDecision
 from dsh_py.wearable import (
     WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input, resolve_metric, routing_state,
 )
 from dsh_py.wearable import analysis as an
-from tests.fixtures import END, daily, make_input
+from tests.fixtures import TEST_MODELS, fake_provider, END, daily, make_input
 
 
 def bundle(series, **kw):
@@ -244,7 +244,7 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
 
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task(text, provider=openrouter("k"), jev_api_key="k", workspace=tmp_path,
+    result = await runner.run_task(text, provider=fake_provider(), jev_api_key="k", workspace=tmp_path,
                                    config=runner.RunConfig(output_policy=False))
     assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]

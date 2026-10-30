@@ -8,17 +8,14 @@ import pytest
 
 import dsh_py.runner as runner
 from dsh_py.engine.agent.loop import LlmResponse
-from dsh_py.llm import DeepSeekAdapter, LlmRequest, local_qwen, openrouter
+from dsh_py.llm import DeepSeekAdapter, LlmRequest, local_qwen
+from tests.fixtures import TEST_MODELS, fake_provider
 from dsh_py.llm.providers import (
     LlmProvider,
-    NINEROUTER_AUTO_CHAINS,
-    NINEROUTER_AUTO_MODELS,
-    OPENROUTER_MODELS,
     ROLES,
     ResilientLlmClient,
     iteracompute,
     make_llm,
-    nine_router,
     provider_by_name,
 )
 from dsh_py.llm.base import LlmRequestError
@@ -150,14 +147,14 @@ async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, mo
 
     monkeypatch.setattr(runner, "classify_task", fake_classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("analyse", provider=openrouter("k"), jev_api_key="k", workspace=tmp_path,
+    result = await runner.run_task("analyse", provider=fake_provider(), jev_api_key="k", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
     assert result.tier == tier and result.answer == "done"
     assert result.error is None
     assert result.session[0].type == "route/decision"
     executor = calls[0]
-    assert executor["model"] == OPENROUTER_MODELS[tier]
+    assert executor["model"] == TEST_MODELS[tier]
     levels = runner.health_prompts.LEVELS
     assert all(call["system"].startswith(levels[tier]) for call in calls)
     assert all(levels[t] not in call["system"] for call in calls for t in levels if t != tier)
@@ -178,12 +175,12 @@ async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, mon
         return _text("supported answer")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("compare the periods", provider=openrouter("k"), tier="medium",
+    result = await runner.run_task("compare the periods", provider=fake_provider(), tier="medium",
                                    workspace=tmp_path, config=RunConfig(output_policy=False))
 
     assert result.state.ok and result.answer == "supported answer"
     assert result.state.budget.llm_calls == 1 and result.state.plan.nodes == []
-    assert len(calls) == 1 and calls[0]["model"] == OPENROUTER_MODELS["medium"]
+    assert len(calls) == 1 and calls[0]["model"] == TEST_MODELS["medium"]
     assert calls[0]["system"].startswith(runner.health_prompts.LEVELS["medium"])
     assert calls[0]["max_tokens"] == 768
     assert "You are the planner" not in calls[0]["system"]
@@ -191,9 +188,6 @@ async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, mon
 
 
 def test_providers(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="API key"):
-        openrouter()
     local = local_qwen()
     assert local.base_url == "http://127.0.0.1:8080/v1" and local.max_parallel == 1
     assert set(local.models) == set(ROLES) and len(set(local.models.values())) == 1
@@ -248,65 +242,6 @@ async def test_role_output_cap_is_applied_without_exceeding_provider_limit(monke
     await client.for_role("medium", max_tokens=768)([], [], None)
 
     assert seen == [512, 600]
-
-
-def test_nine_router_provider_reads_environment_without_hardcoding_secret(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "fixed")
-    monkeypatch.setenv("NINEROUTER_BASE_URL", "http://localhost:20128/v1/")
-    monkeypatch.setenv("NINEROUTER_API_KEY", "test-nine-router-key")
-    monkeypatch.setenv("NINEROUTER_MODEL", "gh/gpt-4.1")
-
-    provider = nine_router()
-
-    assert provider.name == "9router"
-    assert provider.base_url == "http://localhost:20128/v1"
-    assert provider.api_key == "test-nine-router-key"
-    assert set(provider.models) == set(ROLES)
-    assert set(provider.models.values()) == {"gh/gpt-4.1"}
-
-
-def test_nine_router_auto_route_assigns_models_by_agent_role(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
-    monkeypatch.setenv("NINEROUTER_MODEL", "legacy/model")
-    for role in ROLES:
-        monkeypatch.delenv(f"NINEROUTER_{role.upper()}_MODEL", raising=False)
-
-    provider = nine_router()
-
-    assert provider.models == NINEROUTER_AUTO_MODELS
-    assert provider.model_chains == NINEROUTER_AUTO_CHAINS
-    assert "kr/claude-haiku-4.5-agentic" in provider.model_chains["easy"]
-    assert "kr/claude-sonnet-4.5-agentic" in provider.model_chains["hard"]
-    assert not any(model.startswith(("mimo/", "mmf/"))
-                   for chain in provider.model_chains.values() for model in chain)
-    assert provider.models == {
-        "easy": "cl/~deepseek/deepseek-flash-latest",
-        "medium": "ag/gemini-3.8-flash-low",
-        "hard": "ag/gemini-3.8-flash-medium",
-        "node": "gh/gpt-4o-mini",
-    }
-
-
-def test_nine_router_pinned_mode_uses_one_explicit_model_per_role(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "pinned")
-    for role in ROLES:
-        monkeypatch.setenv(f"NINEROUTER_{role.upper()}_MODEL", f"provider/{role}")
-
-    provider = nine_router()
-
-    assert provider.models == {role: f"provider/{role}" for role in ROLES}
-    assert provider.model_chains == {role: (f"provider/{role}",) for role in ROLES}
-
-
-def test_nine_router_auto_route_allows_per_role_override(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
-    monkeypatch.setenv("NINEROUTER_HARD_MODEL", "ag/custom-hard")
-
-    provider = nine_router()
-
-    assert provider.models["hard"] == "ag/custom-hard"
-    assert provider.model_chains["hard"][0] == "ag/custom-hard"
-    assert provider.models["easy"] == NINEROUTER_AUTO_MODELS["easy"]
 
 
 @pytest.mark.asyncio
@@ -377,113 +312,6 @@ async def test_resilient_client_does_not_hide_nonretryable_request_errors(monkey
     assert calls == [primary.base_url]
 
 
-@pytest.mark.asyncio
-async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, monkeypatch):
-    primary = LlmProvider(
-        name="9router", base_url="http://primary/v1", api_key="p",
-        models=dict.fromkeys(ROLES, "remote-model"),
-    )
-    fallback = LlmProvider(
-        name="local-qwen", base_url="http://local/v1", api_key="l",
-        models=dict.fromkeys(ROLES, "qwen-9b"), max_parallel=1,
-        context_window=32768, max_tokens=1024,
-    )
-    calls = []
-
-    async def complete(self, request):
-        calls.append((self.base_url, request.model))
-        if self.base_url == primary.base_url:
-            raise LlmRequestError("HTTP 503: upstream unavailable")
-        return _text("fallback answer")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    monkeypatch.setattr(runner, "local_qwen", lambda: fallback)
-    monkeypatch.setattr("dsh_py.llm.providers.TRANSIENT_RETRY_DELAY", 0)
-
-    result = await runner.run_task(
-        "analyse", provider=primary, tier="easy", workspace=tmp_path,
-        config=RunConfig(provider_fallback_enabled=True),
-    )
-
-    assert result.answer == "fallback answer"
-    # a gateway error is retried once on the same model before the next provider takes over
-    assert calls == [(primary.base_url, "remote-model")] * 2 + [(fallback.base_url, "qwen-9b")]
-    attempts = [event for event in result.session.events if event.type == "llm/attempt"]
-    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "failure")) == 2
-    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "skipped")) == 0
-    assert [(event.provider, event.outcome) for event in attempts].count(("local-qwen", "success")) == 1
-
-
-async def test_make_llm_falls_back_after_rate_limit(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
-    provider = nine_router()
-    calls = []
-
-    async def complete(self, request):
-        calls.append(request.model)
-        if len(calls) == 1:
-            raise LlmRequestError("HTTP 429: quota exhausted")
-        return _text("fallback ok")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    llm = make_llm(provider, "easy")
-    result = await llm([], [], None)
-
-    assert calls == list(provider.model_chains["easy"][:2])
-    assert result.message["content"][0]["text"] == "fallback ok"
-    assert llm.route_events[-1]["reason"] == "HTTP 429"
-
-
-async def test_make_llm_falls_back_after_upstream_tool_schema_rejection(monkeypatch):
-    """One provider's schema dialect must not terminate a 4k-question run."""
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
-    provider = nine_router()
-    calls = []
-
-    async def complete(self, request):
-        calls.append(request.model)
-        if len(calls) == 1:
-            raise LlmRequestError(
-                'HTTP 400: GenerateContentRequest.tools[0].function_declarations[2] '
-                'INVALID_ARGUMENT'
-            )
-        return _text("fallback ok")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    llm = make_llm(provider, "medium")
-    result = await llm([], [], None)
-
-    assert calls == list(provider.model_chains["medium"][:2])
-    assert result.message["content"][0]["text"] == "fallback ok"
-    assert llm.route_events[-1]["reason"] == "tool schema rejected"
-
-
-async def test_make_llm_does_not_fallback_after_auth_error(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_ROUTE_MODE", "auto")
-    provider = nine_router()
-    calls = []
-
-    async def complete(self, request):
-        calls.append(request.model)
-        raise LlmRequestError("HTTP 401: invalid key")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    llm = make_llm(provider, "easy")
-    with pytest.raises(LlmRequestError, match="401"):
-        await llm([], [], None)
-
-    assert calls == [provider.models["easy"]]
-
-
-def test_provider_by_name_supports_nine_router_aliases(monkeypatch):
-    monkeypatch.setenv("NINEROUTER_MODEL", "test/model")
-
-    assert provider_by_name("9router").name == "9router"
-    assert provider_by_name("ninerouter").name == "9router"
-    with pytest.raises(ValueError, match="unknown LLM provider"):
-        provider_by_name("missing")
-
-
 async def test_runner_without_jev_or_laya_fails_before_executor_llm(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LAYA_MODEL_PATH", raising=False)
@@ -504,7 +332,7 @@ async def test_easy_direct_run_fills_the_shared_run_state(tmp_path, monkeypatch)
         return _text("done")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("How many steps today?", provider=openrouter("k"), tier="easy", workspace=tmp_path)
+    result = await runner.run_task("How many steps today?", provider=fake_provider(), tier="easy", workspace=tmp_path)
     state = result.state
     assert state.input.tier == "easy" and state.input.task == "How many steps today?"
     assert state.input.clock.startswith("Current local date and time")
@@ -518,7 +346,7 @@ async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
             "type": "tool-call", "id": "c", "name": "get_window", "arguments": '{"metric": "steps"}'}]})
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("loop", provider=openrouter("k"), tier="easy", workspace=tmp_path,
+    result = await runner.run_task("loop", provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    config=runner.RunConfig(max_llm_calls=3))
     # The first failure gets one bounded self-healing model turn. Repeating the
     # exact failed call is then denied and the final call must conclude.
@@ -618,7 +446,7 @@ async def test_laya_answers_in_jevs_shape(monkeypatch):
 # --- answer completion and degradation ---------------------------------------------------------------------
 
 def _mc_task() -> str:
-    from tests.fixtures import daily, make_input
+    from tests.fixtures import TEST_MODELS, fake_provider, daily, make_input
     return make_input({"RHR": daily(28, lambda i: 60.0)})
 
 
@@ -630,7 +458,7 @@ async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call
         return _text("Mean RHR is 60 bpm." if len(calls) == 1 else "Answer: A")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
     assert result.state.choice == "A" and len(calls) == 2
@@ -647,7 +475,7 @@ async def test_answer_completion_never_guesses_without_findings(tmp_path, monkey
         return _text("")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
     assert result.state.choice is None and len(calls) == 1
@@ -665,7 +493,7 @@ async def test_failed_planner_degrades_to_direct_execution(tmp_path, monkeypatch
         return _text("Answer: A\nMean RHR is 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="hard", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="hard", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
     assert result.state.choice == "A" and result.state.failure is None

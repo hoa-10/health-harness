@@ -1,5 +1,5 @@
 """LLM adapter interfaces, the OpenAI-compatible chat-completions adapter, and providers
-(local llama.cpp Qwen or OpenRouter)."""
+(IteraCompute or a local llama.cpp server)."""
 
 from dsh_py.llm.base import (
     AssistantStreamEvent,
@@ -18,8 +18,6 @@ from dsh_py.llm.providers import (
     iteracompute,
     local_qwen,
     make_llm,
-    nine_router,
-    openrouter,
     provider_by_name,
 )
 
@@ -38,7 +36,5 @@ __all__ = [
     "iteracompute",
     "local_qwen",
     "make_llm",
-    "nine_router",
-    "openrouter",
     "provider_by_name",
 ]

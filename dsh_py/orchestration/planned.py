@@ -59,7 +59,6 @@ class RunConfig:
     verification_enabled: bool = False
     max_verification_rounds: int = 1
     semantic_repair_enabled: bool = False
-    provider_fallback_enabled: bool = True
     # Per-response caps for the latency-oriented direct policies. Missing
     # roles retain the provider's own cap; hard planning therefore keeps its
     # full backend budget unless an experiment explicitly overrides it.

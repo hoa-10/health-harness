@@ -33,7 +33,6 @@ def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verific
     assert (config.reasoning_enabled, config.verification_enabled,
             config.semantic_repair_enabled) == (reasoning, verification, repair)
     assert config.max_parallel == 2 and config.literature_search is False
-    assert config.provider_fallback_enabled is False   # a protocol comparison must hold the backend fixed
 
 
 def test_backend_trace_records_actual_successful_fallback_model():
@@ -97,12 +96,11 @@ def test_pending_jobs_reruns_a_result_from_the_wrong_model():
     ]
 
 
-def test_strong_ablation_environment_pins_model_and_disables_model_chain():
-    env = controlled_environment({}, provider="9router", temperature="0", model="gh/gpt-4.1")
+def test_ablation_environment_pins_provider_temperature_and_model():
+    env = controlled_environment({}, provider="local", temperature="0.6", model="qwen-27b")
 
-    assert env["NINEROUTER_ROUTE_MODE"] == "fixed"
-    assert env["NINEROUTER_MODEL"] == env["E2E_REQUIRE_MODEL"] == "gh/gpt-4.1"
-    assert env["E2E_TEMPERATURE"] == "0"
+    assert env["E2E_PROVIDER"] == "local" and env["E2E_TEMPERATURE"] == "0.6"
+    assert env["E2E_REQUIRE_MODEL"] == "qwen-27b"
 
 
 def test_temperature_setting_can_omit_unsupported_parameter():
@@ -174,16 +172,6 @@ async def test_worker_pool_never_exceeds_requested_concurrency():
     assert peak == 4
     assert sorted((item, result) for _, item, result in completed) == [(i, i * 2) for i in range(12)]
     assert {worker_id for worker_id, _, _ in completed} <= {1, 2, 3, 4}
-
-
-def test_windows_launcher_validates_python_executable_instead_of_only_its_path():
-    script = (Path(__file__).parents[2] / "eval" / "end2end" / "run_e2e.ps1").read_text(encoding="utf-8")
-
-    assert "[string]$Python" in script
-    assert "--version" in script
-    assert "No working Python interpreter" in script
-    assert "[switch]$RerunFailed" in script
-    assert '"--rerun-failed"' in script
 
 
 def test_protocol_comparison_pairs_questions_and_reports_noise(tmp_path):

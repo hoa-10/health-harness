@@ -46,7 +46,7 @@ PUBLIC = ("id", "user_id", "today", "question", "options")   # all the agent may
 
 # --- settings ------------------------------------------------------------------------------------------------
 USERS: list[int] | None = None        # None = all 20 users; e.g. [1, 2] for a quick trial
-PROVIDER = os.environ.get("HARNESS_PROVIDER", "local")  # local, openrouter, or 9router
+PROVIDER = os.environ.get("HARNESS_PROVIDER", "local")  # local (llama-server) or itera
 TIER: str | None = None               # None = routed per question; or force "easy" / "medium" / "hard"
 USE_JEV = True                        # True: Jev, falling back to Laya; False: force Laya (never executor routing)
 BENCHMARK_PROTOCOL = "harmness_neutral_tools_v2"

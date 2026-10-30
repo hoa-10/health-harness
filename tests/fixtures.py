@@ -39,3 +39,12 @@ def make_input(
     parts += ["=== QUESTION ===", question, "", "=== OPTIONS ==="]
     parts += [f"{k}. {v}" for k, v in (options or {"A": "60 bpm", "B": "70 bpm", "C": "this cannot be determined"}).items()]
     return "\n".join(parts) + "\n"
+
+
+TEST_MODELS = {"easy": "easy-model", "medium": "medium-model", "hard": "hard-model", "node": "node-model"}
+
+
+def fake_provider():
+    """An OpenAI-compatible provider for tests whose HTTP calls are faked: one model id per role."""
+    from dsh_py.llm.providers import LlmProvider
+    return LlmProvider(name="test", base_url="http://test/v1", api_key="k", models=dict(TEST_MODELS))

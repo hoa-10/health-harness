@@ -45,7 +45,6 @@ def test_run_config_exposes_independent_ablation_switches():
     assert legacy.reasoning_enabled is False
     assert legacy.verification_enabled is False
     assert legacy.semantic_repair_enabled is False
-    assert legacy.provider_fallback_enabled is True
     assert legacy.max_verification_rounds == 1
 
     full = RunConfig(

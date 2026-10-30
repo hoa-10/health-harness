@@ -1,9 +1,9 @@
 """Task runner: Jev selects effort, then a tier-specific execution policy.
 
-    # local Qwen (llama-server) for the models; Jev via OpenRouter if OPENROUTER_API_KEY is set
-    result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=local_qwen())
-    # or everything on OpenRouter
-    result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=openrouter())
+    # Qwen3.8-27B on IteraCompute; Jev routes when OPENROUTER_API_KEY is set (or pass tier=...)
+    result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=iteracompute())
+    # or a model served by llama-server (e.g. on the HPC)
+    result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=local_qwen())
     print(result.tier, result.answer)
 
 Easy and medium run one bounded direct agent, with medium allowed more analysis tools. Hard uses the
@@ -35,8 +35,6 @@ from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
     iteracompute,
     local_qwen,
     make_llm,
-    nine_router,
-    openrouter,
     provider_by_name,
 )
 from dsh_py.orchestration.router import RouteDecision, Tier, classify_task
@@ -126,9 +124,8 @@ async def run_task(
     root = Path(workspace or os.getcwd()).resolve()
     session = SessionLog()
     budget = Budget(max_llm_calls=cfg.max_llm_calls, max_seconds=cfg.max_seconds)
-    fallback_providers = [local_qwen()] if cfg.provider_fallback_enabled and provider.name == "9router" else []
     llm_client = ResilientLlmClient(
-        [provider, *fallback_providers],
+        [provider],
         event_sink=lambda event: session.append("llm/attempt", event),
     )
 

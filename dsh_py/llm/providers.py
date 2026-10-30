@@ -1,13 +1,10 @@
-"""Where the harness's LLM calls go: local llama.cpp, OpenRouter, or 9Router.
+"""Where the harness's LLM calls go: the IteraCompute API, or a local llama.cpp server.
 
-    local_qwen()          Qwen3.5-9B served by llama-server (see instruction_qwen3.5.md)
-    openrouter(api_key)   any OpenRouter model, one per role
-    nine_router()         an OpenAI-compatible model exposed by a local 9Router proxy
+    iteracompute()   hosted Qwen3.8-27B (OpenAI-compatible API)
+    local_qwen()     a model served by llama-server (e.g. on the HPC)
 
 Both speak OpenAI chat-completions, so the same adapter serves them. Jev
-(routing and judging) only exists on OpenRouter and is configured separately
-(`run_task(jev_api_key=...)`), so a local model can still be routed and judged
-by Jev when an OpenRouter key is available.
+(routing and judging) is configured separately (`run_task(jev_api_key=...)`).
 """
 
 from __future__ import annotations
@@ -26,57 +23,10 @@ from dsh_py.llm.deepseek_adapter import DeepSeekAdapter
 # Roles the runner asks for: one per tier, plus the hard tier's DAG workers.
 ROLES = ("easy", "medium", "hard", "node")
 
-OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_MODELS: dict[str, str] = {
-    "easy": "~deepseek/deepseek-flash-latest",
-    "medium": "~deepseek/deepseek-pro-latest",
-    "hard": "~anthropic/claude-sonnet-latest",  # hard: planner and final writer
-    "node": "~deepseek/deepseek-pro-latest",     # hard: each task-DAG worker
-}
-
 LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
 LOCAL_QWEN_MODEL = "unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
-NINEROUTER_BASE_URL = "http://127.0.0.1:20128/v1"
-NINEROUTER_MODEL = "gh/gpt-4.1"
 ITERACOMPUTE_BASE_URL = "https://api.iteracompute.com/v1"
 ITERACOMPUTE_MODEL = "qwen/qwen3.8-27b"
-
-# Complexity route across the connected 9Router accounts.  These IDs are
-# intentionally explicit: /v1/models confirmed that all four are exposed by
-# the user's Antigravity, GitHub Copilot, and Cline connections, and a live
-# function-call probe confirmed that they can call tools.
-NINEROUTER_AUTO_MODELS: dict[str, str] = {
-    "easy": "cl/~deepseek/deepseek-flash-latest",
-    "medium": "ag/gemini-3.8-flash-low",
-    "hard": "ag/gemini-3.8-flash-medium",
-    "node": "gh/gpt-4o-mini",
-}
-NINEROUTER_AUTO_CHAINS: dict[str, tuple[str, ...]] = {
-    "easy": (
-        "cl/~deepseek/deepseek-flash-latest",
-        "kr/claude-haiku-4.5-agentic",
-        "ag/gemini-3.8-flash-low",
-        "gh/gpt-4o-mini",
-    ),
-    "medium": (
-        "ag/gemini-3.8-flash-low",
-        "kr/claude-haiku-4.5-agentic",
-        "gh/gpt-4o-mini",
-        "cl/~deepseek/deepseek-flash-latest",
-    ),
-    "hard": (
-        "ag/gemini-3.8-flash-medium",
-        "kr/claude-sonnet-4.5-agentic",
-        "ag/claude-sonnet-4-6",
-        "gh/gpt-4.1",
-    ),
-    "node": (
-        "gh/gpt-4o-mini",
-        "kr/claude-haiku-4.5-agentic",
-        "ag/gemini-3.8-flash-low",
-        "cl/~deepseek/deepseek-flash-latest",
-    ),
-}
 
 
 @dataclass(frozen=True)
@@ -137,20 +87,6 @@ def local_qwen(
     )
 
 
-def openrouter(api_key: str | None = None, models: dict[str, str] | None = None) -> LlmProvider:
-    """OpenRouter, reading OPENROUTER_API_KEY when no key is given."""
-    key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
-    if not key:
-        raise ValueError("no OpenRouter API key: pass api_key or set OPENROUTER_API_KEY")
-    return LlmProvider(
-        name="openrouter",
-        base_url=OPENROUTER_BASE_URL,
-        api_key=key,
-        models={**OPENROUTER_MODELS, **(models or {})},
-        extra_headers={"X-Title": "dsh_py health-sensor harness"},
-    )
-
-
 def iteracompute(
     api_key: str | None = None,
     base_url: str | None = None,
@@ -194,54 +130,6 @@ def iteracompute(
     )
 
 
-def nine_router(
-    base_url: str | None = None,
-    api_key: str | None = None,
-    model: str | None = None,
-) -> LlmProvider:
-    """A local 9Router OpenAI-compatible proxy.
-
-    9Router may run with API-key enforcement disabled, so an empty key is valid.
-    Set NINEROUTER_API_KEY when enforcement is enabled. One selected upstream
-    model plays every harness role unless a custom provider is constructed.
-    """
-    route_mode = os.environ.get("NINEROUTER_ROUTE_MODE", "auto").strip().lower()
-    if model is not None:
-        route_mode = "fixed"
-    if route_mode not in {"auto", "fixed", "pinned"}:
-        raise ValueError("NINEROUTER_ROUTE_MODE must be 'auto', 'fixed', or 'pinned'")
-
-    if route_mode == "fixed":
-        selected_model = model or os.environ.get("NINEROUTER_MODEL", NINEROUTER_MODEL)
-        models = dict.fromkeys(ROLES, selected_model)
-        chains = {role: (selected_model,) for role in ROLES}
-    else:
-        models = {
-            role: os.environ.get(f"NINEROUTER_{role.upper()}_MODEL", default)
-            for role, default in NINEROUTER_AUTO_MODELS.items()
-        }
-        if route_mode == "pinned":
-            chains = {role: (models[role],) for role in ROLES}
-        else:
-            chains = {}
-            for role in ROLES:
-                primary = models[role]
-                chains[role] = (primary, *(candidate for candidate in NINEROUTER_AUTO_CHAINS[role]
-                                           if candidate != primary))
-    return LlmProvider(
-        name="9router",
-        base_url=(base_url or os.environ.get("NINEROUTER_BASE_URL", NINEROUTER_BASE_URL)).rstrip("/"),
-        api_key=api_key if api_key is not None else os.environ.get("NINEROUTER_API_KEY", ""),
-        models=models,
-        timeout=float(os.environ.get("NINEROUTER_TIMEOUT", "180")),
-        max_parallel=max(1, int(os.environ.get("NINEROUTER_MAX_PARALLEL", "4"))),
-        context_window=int(os.environ["NINEROUTER_CONTEXT_WINDOW"])
-        if os.environ.get("NINEROUTER_CONTEXT_WINDOW") else None,
-        max_tokens=int(os.environ.get("NINEROUTER_MAX_TOKENS", "2048")),
-        model_chains=chains,
-    )
-
-
 def provider_by_name(name: str) -> LlmProvider:
     """Resolve the provider names used by benchmark entrypoints."""
     normalized = name.strip().lower().replace("_", "-")
@@ -249,11 +137,7 @@ def provider_by_name(name: str) -> LlmProvider:
         return local_qwen()
     if normalized in {"itera", "iteracompute", "itera-compute"}:
         return iteracompute()
-    if normalized == "openrouter":
-        return openrouter()
-    if normalized in {"9router", "nine-router", "ninerouter"}:
-        return nine_router()
-    raise ValueError(f"unknown LLM provider {name!r}; choose local, openrouter, or 9router")
+    raise ValueError(f"unknown LLM provider {name!r}; choose itera or local")
 
 
 TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure
