@@ -139,6 +139,7 @@ def test_analysis_request_hides_answer_options_from_workers_only():
 
     assert "How active was the user?" in worker_input
     assert "Today is 2026-10-28." in worker_input
+    assert "Data profile" in compact and "Data profile" in worker_input   # every agent learns the metric ids
     assert "=== OPTIONS ===" not in worker_input
     assert "high activity" not in worker_input and "low activity" not in worker_input
     assert "=== OPTIONS ===" in compact  # planner/verifier/synthesizer keep the original contract
