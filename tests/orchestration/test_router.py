@@ -204,6 +204,8 @@ def test_iteracompute_provider_reads_key_and_uses_qwen38_without_hardcoded_secre
     monkeypatch.setenv("itera_api_key", "test-itera-key")
     monkeypatch.delenv("ITERACOMPUTE_MAX_TOKENS", raising=False)
     monkeypatch.delenv("ITERACOMPUTE_MAX_PARALLEL", raising=False)
+    monkeypatch.delenv("ITERACOMPUTE_THINKING", raising=False)
+    monkeypatch.delenv("ITERACOMPUTE_THINKING_TOKENS", raising=False)
 
     provider = iteracompute()
 
@@ -211,9 +213,13 @@ def test_iteracompute_provider_reads_key_and_uses_qwen38_without_hardcoded_secre
     assert provider.base_url == "https://api.iteracompute.com/v1"
     assert set(provider.models.values()) == {"qwen/qwen3.8-27b"}
     assert provider.context_window == 131072
+    # the model thinks before replying (hidden reasoning), with its own allowance on top of the reply cap
+    assert provider.extra_body == {"reasoning_effort": "low"} and provider.thinking_tokens == 4096
     assert provider.max_tokens == 2048 and provider.max_parallel == 2
-    assert provider.extra_body == {"reasoning_effort": "none"}
     assert provider_by_name("itera") == provider
+    monkeypatch.setenv("ITERACOMPUTE_THINKING", "off")
+    off = iteracompute()
+    assert off.extra_body == {"reasoning_effort": "none"} and off.thinking_tokens == 0
 
 
 def test_iteracompute_provider_requires_key(monkeypatch):
@@ -699,3 +705,23 @@ async def test_gateway_errors_are_retried_once_on_the_same_model(monkeypatch, st
     monkeypatch.setattr("dsh_py.llm.providers.TRANSIENT_RETRY_DELAY", 0)
     await ResilientLlmClient([provider]).for_role("easy")([], [], None)
     assert calls == ["m", "m"]
+
+
+
+@pytest.mark.asyncio
+async def test_thinking_allowance_is_added_on_top_of_the_reply_cap(monkeypatch):
+    """Hidden reasoning counts against max_tokens: without its own allowance a 512-token reply cap would end the
+    call while the model is still thinking."""
+    provider = LlmProvider(name="t", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"),
+                           max_tokens=2048, thinking_tokens=4096)
+    seen = []
+
+    async def complete(self, request):
+        seen.append(request.max_tokens)
+        return _text("done")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    client = ResilientLlmClient([provider])
+    await client.for_role("easy", max_tokens=512)([], [], None)
+    await client.for_role("hard")([], [], None)
+    assert seen == [512 + 4096, 2048 + 4096]

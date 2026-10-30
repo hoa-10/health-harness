@@ -213,3 +213,9 @@ def test_saved_routes_take_the_last_successful_jev_decision(tmp_path):
                       encoding="utf-8")
     assert load_routes(routes) == {"q1": "easy", "q3": "medium"}
     assert load_routes(tmp_path / "missing.csv") == {}
+
+
+
+def test_default_temperature_follows_qwen_thinking_mode_guidance():
+    import eval.end2end.eval_e2e as e
+    assert e.DEFAULT_TEMPERATURE == "0.6"
