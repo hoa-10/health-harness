@@ -104,11 +104,12 @@ def iteracompute(
     and the existing lowercase ``itera_api_key`` are accepted for compatibility
     with local .env files; the secret is never copied into source or logs.
     """
-    # Every configured key, first one first: one key, or comma-separated lists (the SDK runner's list too).
-    singles = [api_key] if api_key else [os.environ.get(n) for n in ("ITERACOMPUTE_API_KEY", "ITERA_API_KEY",
-                                                                     "itera_api_key")]
-    lists = [] if api_key else [os.environ.get(n, "") for n in ("ITERACOMPUTE_API_KEYS", "SDK_AGENT_API_KEYS")]
-    keys = list(dict.fromkeys(k.strip() for k in [*singles, *",".join(lists).split(",")] if k and k.strip()))
+    # The key pool is the comma-separated list shared with scripts/run_sdk_agents.py (SDK_AGENT_API_KEYS, or
+    # ITERACOMPUTE_API_KEYS to override it); a single key is used only when no list is configured.
+    pool = os.environ.get("ITERACOMPUTE_API_KEYS") or os.environ.get("SDK_AGENT_API_KEYS") or ""
+    single = os.environ.get("ITERACOMPUTE_API_KEY") or os.environ.get("ITERA_API_KEY") or os.environ.get("itera_api_key")
+    candidates = [api_key] if api_key else (pool.split(",") if pool.strip() else [single or ""])
+    keys = list(dict.fromkeys(k.strip() for k in candidates if k and k.strip()))
     key = keys[0] if keys else ""
     if not key:
         raise ValueError(

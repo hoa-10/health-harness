@@ -196,6 +196,8 @@ def test_providers(monkeypatch):
 def test_iteracompute_provider_reads_key_and_uses_qwen38_without_hardcoded_secret(monkeypatch):
     monkeypatch.delenv("ITERACOMPUTE_API_KEY", raising=False)
     monkeypatch.setenv("itera_api_key", "test-itera-key")
+    monkeypatch.delenv("ITERACOMPUTE_API_KEYS", raising=False)
+    monkeypatch.delenv("SDK_AGENT_API_KEYS", raising=False)
     monkeypatch.delenv("ITERACOMPUTE_MAX_TOKENS", raising=False)
     monkeypatch.delenv("ITERACOMPUTE_MAX_PARALLEL", raising=False)
     monkeypatch.delenv("ITERACOMPUTE_THINKING", raising=False)
@@ -557,14 +559,19 @@ async def test_thinking_allowance_is_added_on_top_of_the_reply_cap(monkeypatch):
 
 # --- API key rotation --------------------------------------------------------------------------------------
 
-def test_iteracompute_collects_every_configured_key_once(monkeypatch):
+def test_iteracompute_uses_the_key_list_shared_with_the_sdk_runner(monkeypatch):
+    """Like run_sdk_agents.py: the comma-separated list is the key pool; a single key only when there is none."""
     monkeypatch.delenv("ITERACOMPUTE_API_KEY", raising=False)
     monkeypatch.delenv("ITERA_API_KEY", raising=False)
-    monkeypatch.setenv("itera_api_key", "k1")
-    monkeypatch.setenv("ITERACOMPUTE_API_KEYS", "k2, k3")
-    monkeypatch.setenv("SDK_AGENT_API_KEYS", "k3,k4")
-    provider = iteracompute()
-    assert provider.api_key == "k1" and provider.api_keys == ("k1", "k2", "k3", "k4")
+    monkeypatch.delenv("ITERACOMPUTE_API_KEYS", raising=False)
+    monkeypatch.setenv("itera_api_key", "k0")
+    monkeypatch.setenv("SDK_AGENT_API_KEYS", "k1, k2,k1")
+    assert iteracompute().api_keys == ("k1", "k2")
+    monkeypatch.setenv("ITERACOMPUTE_API_KEYS", "k3")
+    assert iteracompute().api_keys == ("k3",)
+    monkeypatch.delenv("ITERACOMPUTE_API_KEYS")
+    monkeypatch.delenv("SDK_AGENT_API_KEYS")
+    assert iteracompute().api_keys == ("k0",)
 
 
 @pytest.mark.asyncio
