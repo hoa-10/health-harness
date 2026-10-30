@@ -132,6 +132,7 @@ def ablation_config(name: str, *, max_parallel: int = 1,
         "legacy": (False, False, False),
         "reasoning_only": (True, False, False),
         "verify_only": (False, True, False),
+        "verify_repair": (False, True, True),
         "full": (True, True, True),
     }
     try:
@@ -449,7 +450,7 @@ async def main() -> None:
                     help="run again every (question, mode) whose saved result has no answer; the new result replaces it")
     ap.add_argument("--offline", action="store_true",
                     help="disable literature search; routing still prefers Jev and falls back to configured Laya")
-    ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "full"),
+    ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "verify_repair", "full"),
                     default="legacy", help="loop ablation; use a separate --results file for each protocol")
     args = ap.parse_args()
     try:

@@ -24,6 +24,7 @@ from eval.end2end.run_ablation import controlled_environment
     ("legacy", False, False, False),
     ("reasoning_only", True, False, False),
     ("verify_only", False, True, False),
+    ("verify_repair", False, True, True),
     ("full", True, True, True),
 ])
 def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verification, repair):
