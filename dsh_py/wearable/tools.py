@@ -26,7 +26,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
 WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
 ALL_METRICS: tuple[str, ...] = tuple(METRICS)
 
-_METRIC = f"Metric name (canonical id or display name), one of: {', '.join(METRICS)}."
+# every agent's input lists the metric ids once (its data profile); schemas are resent with every call
+_METRIC = "Metric id from the data profile in the input (a display name also works)."
 _PERIODS = Literal["window", "first_half", "second_half", "last_7", "prior_21", "history", "previous_28"]
 
 
