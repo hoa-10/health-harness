@@ -32,6 +32,7 @@ from dsh_py.engine.infra.shell.shell_sandbox import SandboxedShellExecutor
 from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
     LlmProvider,
     ResilientLlmClient,
+    iteracompute,
     local_qwen,
     make_llm,
     nine_router,

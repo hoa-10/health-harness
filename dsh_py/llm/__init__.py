@@ -15,6 +15,7 @@ from dsh_py.llm.deepseek_adapter import DeepSeekAdapter
 from dsh_py.llm.providers import (
     LlmProvider,
     ResilientLlmClient,
+    iteracompute,
     local_qwen,
     make_llm,
     nine_router,
@@ -34,6 +35,7 @@ __all__ = [
     "TextDeltaEvent",
     "ToolCallDeltaEvent",
     "UsageEvent",
+    "iteracompute",
     "local_qwen",
     "make_llm",
     "nine_router",

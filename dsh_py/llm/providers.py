@@ -38,6 +38,8 @@ LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
 LOCAL_QWEN_MODEL = "unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
 NINEROUTER_BASE_URL = "http://127.0.0.1:20128/v1"
 NINEROUTER_MODEL = "gh/gpt-4.1"
+ITERACOMPUTE_BASE_URL = "https://api.iteracompute.com/v1"
+ITERACOMPUTE_MODEL = "qwen/qwen3.8-27b"
 
 # Complexity route across the connected 9Router accounts.  These IDs are
 # intentionally explicit: /v1/models confirmed that all four are exposed by
@@ -145,6 +147,44 @@ def openrouter(api_key: str | None = None, models: dict[str, str] | None = None)
     )
 
 
+def iteracompute(
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> LlmProvider:
+    """IteraCompute's OpenAI-compatible hosted Qwen3.8-27B endpoint.
+
+    The official environment name is ``ITERACOMPUTE_API_KEY``. ``ITERA_API_KEY``
+    and the existing lowercase ``itera_api_key`` are accepted for compatibility
+    with local .env files; the secret is never copied into source or logs.
+    """
+    key = (
+        api_key
+        or os.environ.get("ITERACOMPUTE_API_KEY")
+        or os.environ.get("ITERA_API_KEY")
+        or os.environ.get("itera_api_key")
+        or ""
+    )
+    if not key:
+        raise ValueError(
+            "no IteraCompute API key: set ITERACOMPUTE_API_KEY (or legacy itera_api_key)"
+        )
+    selected_model = model or os.environ.get("ITERACOMPUTE_MODEL", ITERACOMPUTE_MODEL)
+    return LlmProvider(
+        name="iteracompute",
+        base_url=(base_url or os.environ.get("ITERACOMPUTE_BASE_URL", ITERACOMPUTE_BASE_URL)).rstrip("/"),
+        api_key=key,
+        models=dict.fromkeys(ROLES, selected_model),
+        timeout=float(os.environ.get("ITERACOMPUTE_TIMEOUT", "600")),
+        max_parallel=max(1, int(os.environ.get("ITERACOMPUTE_MAX_PARALLEL", "2"))),
+        context_window=131072,
+        # The service allows 8192, but the harness deliberately keeps each
+        # phase bounded. Override only for a controlled experiment.
+        max_tokens=int(os.environ.get("ITERACOMPUTE_MAX_TOKENS", "2048")),
+        extra_body={"reasoning": False},
+    )
+
+
 def nine_router(
     base_url: str | None = None,
     api_key: str | None = None,
@@ -198,6 +238,8 @@ def provider_by_name(name: str) -> LlmProvider:
     normalized = name.strip().lower().replace("_", "-")
     if normalized in {"local", "local-qwen"}:
         return local_qwen()
+    if normalized in {"itera", "iteracompute", "itera-compute"}:
+        return iteracompute()
     if normalized == "openrouter":
         return openrouter()
     if normalized in {"9router", "nine-router", "ninerouter"}:
