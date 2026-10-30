@@ -680,3 +680,20 @@ async def test_transient_provider_error_is_retried_once_on_the_same_model(monkey
     reply = await ResilientLlmClient([provider]).for_role("easy")([], [], None)
 
     assert calls == ["m", "m"] and reply.message["content"][0]["text"] == "ok"
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+async def test_gateway_errors_are_retried_once_on_the_same_model(monkeypatch, status):
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"))
+    calls = []
+
+    async def complete(self, request):
+        calls.append(request.model)
+        if len(calls) == 1:
+            raise LlmRequestError(f'HTTP {status}: {{"error":{{"message":"gateway"}}}}')
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    monkeypatch.setattr("dsh_py.llm.providers.TRANSIENT_RETRY_DELAY", 0)
+    await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+    assert calls == ["m", "m"]

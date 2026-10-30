@@ -776,3 +776,10 @@ def test_plan_rejects_a_task_asking_an_agent_for_metrics_outside_its_scope():
     problems = agent_problems(nodes)
     assert any("stress" in p and "activity_agent" in p and "avg_stress_level" in p for p in problems)
     assert not any("'steps'" in p for p in problems)
+
+
+def test_planner_reasons_silently_and_replies_with_the_plan_format_only():
+    """A planner that writes its reasoning out spends its output budget before the first task."""
+    prompt = hp.PLANNER.template
+    assert "silently" in prompt and "before writing the plan" not in prompt
+    assert "Your reply starts with the first TASK: line" in prompt
