@@ -252,3 +252,15 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
     assert "Begin your final response" in seen["system"]
     assert "End your reply" not in seen["system"]
     assert result.state.choice == "A" and result.state.input.data.end == END
+
+
+def test_tool_schemas_carry_no_repeated_metric_catalog_or_titles():
+    """Tool schemas are resent with every model call: the metric ids already sit once in the data profile,
+    and pydantic's per-property titles only repeat the property names."""
+    from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, create_wearable_tools
+    bundle = parse_wearable_input(make_input({"Steps": daily(28, lambda i: 6000.0)}))
+    schemas = [d.to_schema() for d in create_wearable_tools(bundle, list(WEARABLE_TOOLS), ALL_METRICS)]
+    text = json.dumps([s.parameters for s in schemas])
+    assert "vo2max" not in text and "avg_stress_level" not in text
+    assert '"title"' not in text
+    assert "data profile" in json.dumps(next(s.parameters for s in schemas if s.name == "summarize"))
