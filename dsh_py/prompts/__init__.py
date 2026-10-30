@@ -51,9 +51,10 @@ MULTIPLE_CHOICE = (
 DIRECT_MULTIPLE_CHOICE = (
     "This request is a multiple-choice question with options A-J; exactly one is correct. Decide from the "
     "numeric tool evidence and compare every candidate that remains plausible. Choose an insufficient-data option "
-    "only when the required records or calculation are genuinely unavailable. Begin your final response with a "
-    "line exactly in the form `Answer: <letter>`, then give at most two short sentences of evidence. Do not list "
-    "every option or narrate your reasoning."
+    "only when the required records or calculation are genuinely unavailable. Think it through before you reply; "
+    "the reply itself follows this template exactly. Begin your final response with a line exactly in the form "
+    "`Answer: <letter>`, then give at most two short sentences of evidence. Do not list every option or narrate "
+    "your reasoning in the reply."
 )
 
 # appended to the domain specialists' prompts (activity / sleep / cardio): how to use the shared analysis tools

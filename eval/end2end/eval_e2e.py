@@ -33,6 +33,8 @@ DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa
 # Jev's saved decisions (eval/eval_router.py): a routed question skips the live Jev call, so nodes without
 # Internet run the same tiers; a question without a saved route is routed live
 ROUTES = Path(os.environ.get("E2E_ROUTES", str(ROOT / "eval" / "router_results.csv")))
+# Qwen's guidance for thinking mode (T=0.6; greedy decoding makes the reasoning loop)
+DEFAULT_TEMPERATURE = "0.6"
 CONTEXT_TOKENS = int(os.environ.get("E2E_CONTEXT_TOKENS", "32768"))   # the server's context window
 OUTPUT_TOKENS = 3072          # room left for the direct mode's chain of thought + answer
 PAPER = {   # WearableQA paper, CoT accuracy (%) on the full set: reference points for the report
@@ -476,7 +478,7 @@ async def main() -> None:
                 continue
             done[(r["id"], r["mode"])] = r
     provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
-                       temperature=temperature_setting(os.environ.get("E2E_TEMPERATURE", "0.7")))
+                       temperature=temperature_setting(os.environ.get("E2E_TEMPERATURE", DEFAULT_TEMPERATURE)))
     todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name,
                         os.environ.get("E2E_REQUIRE_MODEL"))
     run_name = args.run_name or Path(args.results).stem

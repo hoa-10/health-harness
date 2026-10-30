@@ -27,7 +27,7 @@ PER_CATEGORY = int(os.environ.get("ABLATION_PER_CATEGORY", "3"))   # questions p
 PROTOCOLS = ("legacy", "reasoning_only", "verify_only", "full")    # the first is the reference
 REPEAT_REFERENCE = True       # run the reference twice: the flips between the two are the noise floor
 WORKERS = int(os.environ.get("ABLATION_WORKERS", "1" if PROVIDER == "local" else "4"))
-TEMPERATURE = os.environ.get("E2E_TEMPERATURE", "0.7" if PROVIDER == "local" else "default")
+TEMPERATURE = os.environ.get("E2E_TEMPERATURE", "0.6" if PROVIDER == "local" else "default")
 MODEL = os.environ.get("ABLATION_MODEL", "" if PROVIDER == "9router"
                        else os.environ.get("LOCAL_LLM_MODEL", ""))
 ROLE_MODELS = {

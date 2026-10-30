@@ -90,6 +90,9 @@ class LlmProvider:
     context_window: int | None = None
     temperature: float | None = None   # None = the server's default
     max_tokens: int | None = None      # cap on each reply; small local models can loop without one
+    # hidden reasoning (reasoning_content) also counts against max_tokens: this allowance is added on top of
+    # every reply cap, so a thinking model is not cut off before it writes the reply
+    thinking_tokens: int = 0
     extra_headers: dict[str, str] = field(default_factory=dict)
     extra_body: dict[str, Any] = field(default_factory=dict)   # extra request fields for every call
     model_chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -116,6 +119,7 @@ def local_qwen(
     whole context window. Override with LOCAL_LLM_BASE_URL / LOCAL_LLM_API_KEY /
     LOCAL_LLM_MODEL (e.g. a bigger model served elsewhere and reached through an SSH tunnel).
     """
+    thinking = os.environ.get("LOCAL_LLM_THINKING", "off") == "on"
     return LlmProvider(
         name="local-qwen",
         base_url=base_url or os.environ.get("LOCAL_LLM_BASE_URL", LOCAL_BASE_URL),
@@ -128,8 +132,8 @@ def local_qwen(
         max_tokens=int(os.environ.get("LOCAL_LLM_MAX_TOKENS", "2048")),
         # Qwen3 models think before answering unless told not to; the thinking eats the token cap
         # (a 27B served with thinking on hit max_tokens before writing its plan). LOCAL_LLM_THINKING=on keeps it.
-        extra_body={} if os.environ.get("LOCAL_LLM_THINKING", "off") == "on"
-        else {"chat_template_kwargs": {"enable_thinking": False}},
+        extra_body={} if thinking else {"chat_template_kwargs": {"enable_thinking": False}},
+        thinking_tokens=int(os.environ.get("LOCAL_LLM_THINKING_TOKENS", "4096")) if thinking else 0,
     )
 
 
@@ -170,6 +174,7 @@ def iteracompute(
             "no IteraCompute API key: set ITERACOMPUTE_API_KEY (or legacy itera_api_key)"
         )
     selected_model = model or os.environ.get("ITERACOMPUTE_MODEL", ITERACOMPUTE_MODEL)
+    thinking = os.environ.get("ITERACOMPUTE_THINKING", "on").strip().lower() != "off"
     return LlmProvider(
         name="iteracompute",
         base_url=(base_url or os.environ.get("ITERACOMPUTE_BASE_URL", ITERACOMPUTE_BASE_URL)).rstrip("/"),
@@ -181,9 +186,11 @@ def iteracompute(
         # The service allows 8192, but the harness deliberately keeps each
         # phase bounded. Override only for a controlled experiment.
         max_tokens=int(os.environ.get("ITERACOMPUTE_MAX_TOKENS", "2048")),
-        # This endpoint still emitted reasoning tokens with enable_thinking=False.
-        # Its verified Chat Completions control suppresses them completely.
-        extra_body={"reasoning_effort": "none"},
+        # The model thinks before replying; the reasoning arrives as reasoning_content, which the adapter keeps
+        # out of the reply and the conversation, so the visible reply stays the output template.
+        # ITERACOMPUTE_THINKING=off restores the verified control that suppresses reasoning completely.
+        extra_body={"reasoning_effort": "low" if thinking else "none"},
+        thinking_tokens=int(os.environ.get("ITERACOMPUTE_THINKING_TOKENS", "4096")) if thinking else 0,
     )
 
 
@@ -366,6 +373,8 @@ class ResilientLlmClient:
                     (limit for limit in (provider.max_tokens, max_tokens) if limit is not None),
                     default=None,
                 )
+                if reply_limit is not None and provider.thinking_tokens:
+                    reply_limit += provider.thinking_tokens
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
                     for retry in (False, True):
