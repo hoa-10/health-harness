@@ -392,6 +392,7 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr(runner, "local_qwen", lambda: fallback)
+    monkeypatch.setattr("dsh_py.llm.providers.TRANSIENT_RETRY_DELAY", 0)
 
     result = await runner.run_task(
         "analyse", provider=primary, tier="easy", workspace=tmp_path,
@@ -399,9 +400,10 @@ async def test_runner_uses_one_client_for_9router_to_local_fallback(tmp_path, mo
     )
 
     assert result.answer == "fallback answer"
-    assert calls == [(primary.base_url, "remote-model"), (fallback.base_url, "qwen-9b")]
+    # a gateway error is retried once on the same model before the next provider takes over
+    assert calls == [(primary.base_url, "remote-model")] * 2 + [(fallback.base_url, "qwen-9b")]
     attempts = [event for event in result.session.events if event.type == "llm/attempt"]
-    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "failure")) == 1
+    assert [(event.provider, event.outcome) for event in attempts].count(("9router", "failure")) == 2
     assert [(event.provider, event.outcome) for event in attempts].count(("9router", "skipped")) == 0
     assert [(event.provider, event.outcome) for event in attempts].count(("local-qwen", "success")) == 1
 

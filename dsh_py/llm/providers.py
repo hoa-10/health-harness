@@ -253,10 +253,12 @@ TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a 
 
 
 def dropped_connection(exc: Exception) -> bool:
-    """The request was lost in transit (not refused by the model or its quota)."""
+    """The request was lost in transit or by an overloaded gateway (not refused by the model or its quota)."""
     if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, TimeoutError)):
         return True
-    return any(token in str(exc).lower() for token in ("stream ended", "connection reset"))
+    message = str(exc).lower()
+    return (any(token in message for token in ("stream ended", "connection reset"))
+            or re.search(r"http (502|503|504)\b", message) is not None)
 
 
 def retryable_reason(exc: Exception) -> str | None:

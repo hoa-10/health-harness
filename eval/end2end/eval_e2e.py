@@ -347,7 +347,7 @@ def save(path: Path, rec: dict) -> None:
 
 
 TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProtocolError", "ReadError",
-                    "stream ended")
+                    "stream ended", "HTTP 502", "HTTP 503", "HTTP 504")
 
 
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],
