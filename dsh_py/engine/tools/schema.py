@@ -56,10 +56,8 @@ class ToolDefinition:
     def to_schema(self) -> ToolSchema:
         """Project model-facing tool schema."""
         if isinstance(self.parameters, type) and issubclass(self.parameters, BaseModel):
-            schema = self.parameters.model_json_schema()
-            # Clean up schema metadata to match OpenAI/DeepSeek expectations
-            schema.pop("title", None)
-            parameters_dict = schema
+            # Titles only repeat the property names, and the schema is resent with every call
+            parameters_dict = _drop_titles(self.parameters.model_json_schema())
         elif isinstance(self.parameters, dict):
             parameters_dict = self.parameters
         else:
@@ -70,6 +68,17 @@ class ToolDefinition:
             description=self.description,
             parameters=parameters_dict,
         )
+
+
+def _drop_titles(node: Any) -> Any:
+    """Remove pydantic's generated `title` keys at every level (a property named "title" is kept)."""
+    if isinstance(node, list):
+        return [_drop_titles(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    return {key: (_drop_titles(value) if key != "properties" else
+                  {name: _drop_titles(prop) for name, prop in value.items()})
+            for key, value in node.items() if not (key == "title" and isinstance(value, str))}
 
 
 class BaseTool(ABC):
