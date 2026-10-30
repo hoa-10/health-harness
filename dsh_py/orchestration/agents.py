@@ -89,7 +89,7 @@ WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker 
 LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
     "easy": LoopBudget(max_steps=3, max_tool_calls=2, max_tool_errors=1, max_no_progress_steps=1),
     "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),
-    "hard": LoopBudget(max_steps=5, max_tool_calls=6, max_tool_errors=2, max_no_progress_steps=2),
+    "hard": LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2),
 }
 # Compatibility for callers that display the old setting.
 LEVEL_STEPS: dict[str, int] = {level: budget.max_steps or 1 for level, budget in LEVEL_LOOP_BUDGETS.items()}
