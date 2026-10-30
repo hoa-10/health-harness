@@ -231,6 +231,39 @@ async def test_max_tokens_turn_end_reason():
 
 
 @pytest.mark.asyncio
+async def test_max_tokens_uses_one_bounded_conclusion_recovery_when_a_step_remains():
+    """A capped partial reply gets one tool-free chance to state its conclusion."""
+    session = SessionLog()
+    calls: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+
+    async def mock_llm(messages: list[dict[str, Any]], tools: list[dict[str, Any]], signal: asyncio.Event) -> LlmResponse:
+        calls.append((messages, tools))
+        if len(calls) == 1:
+            return LlmResponse(
+                message={"role": "assistant", "content": [{"type": "text", "text": "Long partial analysis"}]},
+                finish_reason="max_tokens",
+            )
+        return LlmResponse(
+            message={"role": "assistant", "content": [{"type": "text", "text": "Answer: C"}]},
+        )
+
+    agent = ReactLoopAgent(
+        session=session,
+        llm=mock_llm,
+        loop_budget=LoopBudget(max_steps=3, max_recovery_attempts=1),
+    )
+    agent.followup("Choose one answer")
+    await agent.kick()
+
+    assert len(calls) == 2
+    assert calls[1][1] == []
+    recovery_text = str(calls[1][0][-1])
+    assert "concise final conclusion" in recovery_text
+    turn_end = [e for e in session.events if e.type == "turn/end"][0]
+    assert turn_end.reason.kind == "completed"
+
+
+@pytest.mark.asyncio
 async def test_agent_cancellation():
     """Cancelling during execution stops the loop and marks turn aborted."""
     session = SessionLog()

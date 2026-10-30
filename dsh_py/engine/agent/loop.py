@@ -140,6 +140,11 @@ def extract_surface_messages(session: SessionLog) -> list[dict[str, Any]]:
 
 STEP_LIMIT_NOTE = "Step limit reached: no more tool calls. Answer now from the results you already have."
 LOOP_LIMIT_NOTE = "Agent-loop budget reached: do not call tools again. Return the best supported conclusion now."
+MAX_TOKENS_RECOVERY_NOTE = (
+    "Your previous reply was cut off. Do not repeat the analysis or call tools. Return only the concise final "
+    "conclusion required by the task; for multiple choice, begin with `Answer: <letter>` and add at most one "
+    "short evidence sentence."
+)
 CONTEXT_FACT_LEDGER = "CONTEXT_FACT_LEDGER (deterministically compacted tool observations):"
 
 
@@ -486,8 +491,13 @@ class ReactLoopAgent:
         last_step = self.max_steps is not None and step >= self.max_steps
         forced_final = last_step or self._runtime.terminal
         if forced_final:
+            final_note = (
+                MAX_TOKENS_RECOVERY_NOTE
+                if self._runtime.terminal_code == "MAX_TOKENS_RECOVERY"
+                else STEP_LIMIT_NOTE if last_step else LOOP_LIMIT_NOTE
+            )
             self.session.append("user/message", {"message": {"role": "user", "content": [
-                {"type": "text", "text": STEP_LIMIT_NOTE if last_step else LOOP_LIMIT_NOTE}]}}, surface_op="append")
+                {"type": "text", "text": final_note}]}}, surface_op="append")
         messages = extract_surface_messages(self.session)
         tools = [] if forced_final else [s.__dict__ for s in self.registry.get_available_tools()]
         messages, tools = self._prepare_model_context(messages, tools)
@@ -512,6 +522,20 @@ class ReactLoopAgent:
             # Partial text is kept above; turn() sees the set signal and ends 'aborted'.
             return None
         if response.finish_reason in ("max_tokens", "max-tokens"):
+            can_recover = (
+                self.max_steps is not None
+                and step < self.max_steps
+                and self._runtime.recovery_attempts < self.loop_budget.max_recovery_attempts
+            )
+            if can_recover:
+                self._runtime.recovery_attempts += 1
+                self._runtime.terminal = True
+                self._runtime.terminal_code = "MAX_TOKENS_RECOVERY"
+                self.inbox.push(
+                    {"role": "user", "content": [{"type": "text", "text": MAX_TOKENS_RECOVERY_NOTE}]},
+                    target="next-step",
+                )
+                return None
             return MaxTokensReason()
 
         # Extract tool calls if present
