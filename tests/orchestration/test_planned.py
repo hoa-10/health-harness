@@ -765,3 +765,14 @@ def test_hard_workers_get_more_tool_room_and_a_prompt_that_keeps_them_focused():
     assert hard.max_tool_calls > medium.max_tool_calls
     prompt = hp.LEVELS["hard"]
     assert "When to stop" in prompt and "ceiling, not a target" in prompt
+
+
+def test_plan_rejects_a_task_asking_an_agent_for_metrics_outside_its_scope():
+    from dsh_py.orchestration.planned import agent_problems
+    nodes = parse_plan(json.dumps({"tasks": [
+        {**task("stress", "activity_agent"), "instructions": "Describe the avg_stress_level trajectory."},
+        {**task("steps", "activity_agent"), "instructions": "Describe daily steps over the window."},
+    ]}), ha.AGENTS)
+    problems = agent_problems(nodes)
+    assert any("stress" in p and "activity_agent" in p and "avg_stress_level" in p for p in problems)
+    assert not any("'steps'" in p for p in problems)

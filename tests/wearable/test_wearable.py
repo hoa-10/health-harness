@@ -264,3 +264,31 @@ def test_tool_schemas_leave_the_metric_catalog_to_the_input_and_drop_generated_t
     assert '"title"' not in text
     assert "vo2max" not in text and "avg_stress_level" not in text
     assert "data profile" in json.dumps(next(s.parameters for s in schemas if s.name == "summarize"))
+
+
+def test_relationships_can_be_measured_over_the_history_and_across_lags():
+    """A metric missing from the window still has a history: its co-movement with the recorded metrics is
+    measured there. Every pair is reported at every lag, as numbers only."""
+    days = 120
+    b = bundle({"RHR": daily(days, lambda i: 60 + i % 7 if i < days - 28 else None),
+                "Steps": daily(days, lambda i: 9000 - 100 * (i % 7)),
+                "HRV": daily(days, lambda i: 50 + (i * 3) % 11)})
+    window = an.correlation_table(b, "rhr", "steps", 1)
+    history = an.correlation_table(b, "rhr", "steps", 1, period="history")
+    assert window["by_lag"][0]["n"] == 0 and history["by_lag"][0]["n"] >= 60
+    assert history["by_lag"][0]["r"] == -1.0 and history["period"] == "history"
+    table = an.pairwise_correlations(b, ["rhr", "steps", "hrv"], period="history", max_lag=2)
+    rhr_steps = next(p for p in table["pairs"] if p["pair"] == ["rhr", "steps"])
+    assert set(rhr_steps["by_lag"]) == {-2, -1, 0, 1, 2} and rhr_steps["r"] == -1.0
+    assert "label" not in json.dumps(table) and "rank" not in table
+
+
+def test_data_profile_names_no_tool():
+    """The data profile describes the data; which tool an agent uses is its own choice from its own tools."""
+    from dsh_py.wearable import describe_data
+    from dsh_py.wearable.tools import WEARABLE_TOOLS
+    b = bundle({"Steps": daily(60, lambda i: 6000.0), "RHR": daily(60, lambda i: 60.0 if i < 30 else None)},
+               question="How did the user's stress level and resting heart rate change?")
+    text = describe_data(b)
+    assert "history only" in text or "NOT recorded" in text
+    assert not [t for t in WEARABLE_TOOLS if t in text]

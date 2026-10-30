@@ -121,3 +121,10 @@ def test_dashboard_rejects_unknown_refs_numeric_titles_and_wrong_shapes():
     spec = ha.validate_dashboard_spec({"components": [
         {"type": "kpi_tile", "title": "VO2max", "data_refs": ["activity.steps"]}]}, facts, {})
     assert spec["components"][0]["title"] == "VO2max"
+
+
+def test_analysis_workers_can_compute_and_segment_without_calibrated_tools():
+    for name in (*ha.SPECIALISTS, "clinical_agent", "correlation_agent", ha.GENERAL):
+        assert "run_python" in ha.AGENTS[name].tools, name
+    for name in (*ha.SPECIALISTS, ha.GENERAL):
+        assert "change_point" in ha.AGENTS[name].tools, name
