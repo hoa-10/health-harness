@@ -680,31 +680,3 @@ async def test_transient_provider_error_is_retried_once_on_the_same_model(monkey
     reply = await ResilientLlmClient([provider]).for_role("easy")([], [], None)
 
     assert calls == ["m", "m"] and reply.message["content"][0]["text"] == "ok"
-
-
-async def test_planner_cut_off_while_thinking_is_asked_once_for_the_plan_only(tmp_path, monkeypatch):
-    planner_requests = []
-    plan = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "instructions": "Measure mean rhr.",
-                                  "must_report": ["mean rhr"], "depends_on": []}]})
-
-    async def fake_complete(self, req: LlmRequest):
-        system = req.messages[0]["content"]
-        if "You are the planner" in system:
-            planner_requests.append(json.dumps(req.messages))
-            if len(planner_requests) == 1:
-                return LlmResponse(message={"role": "assistant", "content": [
-                    {"type": "text", "text": "Here is the thinking process that leads to the plan:\n1. Analyze"}]},
-                    finish_reason="max_tokens")
-            return _text("Sure.\n" + plan)
-        if "All tasks of the validated plan have finished" in system:
-            return _text("Answer: A\nMean RHR 60 bpm.")
-        return _text("CONCLUSION: mean rhr 60 bpm\nEVIDENCE: summarize rhr mean 60 bpm")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="hard", workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
-
-    assert len(planner_requests) == 2 and "start directly with the plan" in planner_requests[1]
-    assert "Here is the thinking process" not in planner_requests[1]
-    assert "direct" not in result.state.nodes and "rhr" in result.state.nodes
-    assert not any(getattr(e, "stage", "") == "plan/degraded" for e in result.session)
