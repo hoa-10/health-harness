@@ -605,3 +605,78 @@ async def test_laya_answers_in_jevs_shape(monkeypatch):
     assert abs(body["answers"]["safe"]["noul"] - 0.9) < 1e-9 and body["model"] == "laya"
     decision = await router.classify_task({"question": "x"}, "laya")
     assert decision.tier == "hard" and decision.model == "laya" and decision.error is None
+
+
+# --- answer completion and degradation ---------------------------------------------------------------------
+
+def _mc_task() -> str:
+    from tests.fixtures import daily, make_input
+    return make_input({"RHR": daily(28, lambda i: 60.0)})
+
+
+async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_complete(self, req: LlmRequest):
+        calls.append(req)
+        return _text("Mean RHR is 60 bpm." if len(calls) == 1 else "Answer: A")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="easy", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
+
+    assert result.state.choice == "A" and len(calls) == 2
+    last = json.dumps(calls[-1].messages)
+    assert calls[-1].tools == [] and "Mean RHR is 60 bpm." in last and "=== SENSOR DATA" not in last
+    assert any(e.type == "answer/completed" for e in result.session)
+
+
+async def test_answer_completion_never_guesses_without_findings(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_complete(self, req: LlmRequest):
+        calls.append(req)
+        return _text("")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="easy", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
+
+    assert result.state.choice is None and len(calls) == 1
+
+
+async def test_failed_planner_degrades_to_direct_execution(tmp_path, monkeypatch):
+    systems = []
+
+    async def fake_complete(self, req: LlmRequest):
+        system = req.messages[0]["content"]
+        systems.append(system)
+        if "You are the planner" in system:
+            return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": "To determine"}]},
+                               finish_reason="max_tokens")
+        return _text("Answer: A\nMean RHR is 60 bpm.")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task(_mc_task(), provider=openrouter("k"), tier="hard", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
+
+    assert result.state.choice == "A" and result.state.failure is None
+    assert "direct" in result.state.nodes
+    assert any(e.type == "plan/degraded" for e in result.session)
+
+
+async def test_transient_provider_error_is_retried_once_on_the_same_model(monkeypatch):
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"))
+    calls = []
+
+    async def complete(self, request):
+        calls.append(request.model)
+        if len(calls) == 1:
+            raise LlmRequestError("provider error: IteraCompute stream ended before completion")
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    monkeypatch.setattr("dsh_py.llm.providers.TRANSIENT_RETRY_DELAY", 0)
+    reply = await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+
+    assert calls == ["m", "m"] and reply.message["content"][0]["text"] == "ok"
