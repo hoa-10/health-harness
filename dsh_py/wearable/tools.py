@@ -26,8 +26,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
 WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
 ALL_METRICS: tuple[str, ...] = tuple(METRICS)
 
-# the ids are listed once in the input's data profile; tool schemas are resent with every call
-_METRIC = "Metric id from the data profile (a display name also works)."
+_METRIC = f"Metric name (canonical id or display name), one of: {', '.join(METRICS)}."
 _PERIODS = Literal["window", "first_half", "second_half", "last_7", "prior_21", "history", "previous_28"]
 
 
