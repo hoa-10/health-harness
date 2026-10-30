@@ -249,6 +249,16 @@ def provider_by_name(name: str) -> LlmProvider:
     raise ValueError(f"unknown LLM provider {name!r}; choose local, openrouter, or 9router")
 
 
+TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure
+
+
+def dropped_connection(exc: Exception) -> bool:
+    """The request was lost in transit (not refused by the model or its quota)."""
+    if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, TimeoutError)):
+        return True
+    return any(token in str(exc).lower() for token in ("stream ended", "connection reset"))
+
+
 def retryable_reason(exc: Exception) -> str | None:
     """Provider/model failures that may safely be retried elsewhere."""
     if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, TimeoutError)):
@@ -266,7 +276,7 @@ def retryable_reason(exc: Exception) -> str | None:
         return "tool schema rejected"
     if any(token in lowered for token in (
         "rate limit", "quota", "capacity", "overloaded", "temporarily unavailable",
-        "timeout", "timed out", "connection reset", "connection refused",
+        "timeout", "timed out", "connection reset", "connection refused", "stream ended",
     )):
         return "transient provider error"
     return None
@@ -356,43 +366,46 @@ class ResilientLlmClient:
                 )
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
-                    started = time.perf_counter()
-                    try:
-                        async with limit:
-                            response = await adapter.complete(LlmRequest(
-                                model=selected_model,
-                                messages=messages,
-                                tools=tools,
-                                signal=signal,
-                                temperature=provider.temperature if temperature is None else temperature,
-                                max_tokens=reply_limit,
-                            ))
-                    except Exception as exc:
-                        reason = retryable_reason(exc)
+                    for retry in (False, True):
+                        started = time.perf_counter()
+                        try:
+                            async with limit:
+                                response = await adapter.complete(LlmRequest(
+                                    model=selected_model,
+                                    messages=messages,
+                                    tools=tools,
+                                    signal=signal,
+                                    temperature=provider.temperature if temperature is None else temperature,
+                                    max_tokens=reply_limit,
+                                ))
+                        except Exception as exc:
+                            reason = retryable_reason(exc)
+                            self._emit({
+                                "role": role, "provider": provider.name, "model": selected_model,
+                                "outcome": "failure", "reason": reason or "nonretryable",
+                                "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+                            })
+                            if reason is None:
+                                raise
+                            last_error = exc
+                            provider_failed = True
+                            if not retry and dropped_connection(exc):
+                                # a dropped connection says nothing about the model: try it once more
+                                await asyncio.sleep(TRANSIENT_RETRY_DELAY)
+                                continue
+                            break
                         self._emit({
                             "role": role, "provider": provider.name, "model": selected_model,
-                            "outcome": "failure", "reason": reason or "nonretryable",
+                            "outcome": "success", "reason": None,
                             "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
                         })
-                        if reason is None:
-                            raise
-                        last_error = exc
-                        provider_failed = True
-                        if model_index + 1 < len(models):
-                            route = {
-                                "from_provider": provider.name, "to_provider": provider.name,
-                                "from_model": selected_model, "to_model": models[model_index + 1],
-                                "reason": reason,
-                            }
-                            self.route_events.append(route)
-                        continue
-
-                    self._emit({
-                        "role": role, "provider": provider.name, "model": selected_model,
-                        "outcome": "success", "reason": None,
-                        "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
-                    })
-                    return response
+                        return response
+                    if model_index + 1 < len(models):
+                        self.route_events.append({
+                            "from_provider": provider.name, "to_provider": provider.name,
+                            "from_model": selected_model, "to_model": models[model_index + 1],
+                            "reason": retryable_reason(last_error),
+                        })
 
                 if provider_failed:
                     self._last_errors[provider_index] = last_error  # type: ignore[assignment]

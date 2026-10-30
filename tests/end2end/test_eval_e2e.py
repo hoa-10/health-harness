@@ -119,6 +119,10 @@ def test_pending_jobs_reruns_answers_from_another_backend_or_a_dropped_connectio
     }
 
     assert [row["id"] for row, _ in pending_jobs(sample, ["harness"], done, provider="9router")] == ["q1", "q2"]
+    dropped = {("q1", "harness"): {"choice": None, "failure": "ReadError: "},
+               ("q2", "harness"): {"choice": None, "failure": "RuntimeError: provider error: stream ended before completion"},
+               ("q3", "harness"): {"choice": None, "failure": "planner stopped: max-tokens"}}
+    assert [row["id"] for row, _ in pending_jobs(sample, ["harness"], dropped)] == ["q1", "q2"]
 
 
 def test_progress_line_has_run_name_item_total_and_eta():

@@ -212,8 +212,52 @@ async def run_task(
             # Never send more concurrent requests than the backend serves (llama-server -np 1).
             config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
         )
+        if state.failure and not state.nodes:
+            # No task ran (the plan itself failed): a smaller policy still answers instead of nothing.
+            session.append("pipeline/step", {"stage": "plan/degraded", "data": {"failure": state.failure}})
+            state.failure = None
+            await run_direct(state, level="medium", session=session, llm=role_llm("medium"),
+                             make_registry=make_registry)
     state.choice = _choice(state)
+    if state.choice is None:
+        await _complete_answer(state, session, budget.wrap(role_llm(tier)))
     return TaskResult(state=state, session=session)
+
+
+ANSWER_ONLY = (
+    "You turn finished analysis into a multiple-choice answer. Use only the findings given; compute nothing new. "
+    "Reply with one line `Answer: <letter>`, or `Answer: none` if the findings support no option."
+)
+
+
+async def _complete_answer(state: RunState, session: SessionLog, llm) -> None:
+    """A multiple-choice run whose analysis ended without an `Answer:` line (cut off, or a final reply that only
+    announced more work) gets one short call that maps its own findings to an option. Without findings it
+    stays unanswered: a guess is not an answer."""
+    data = state.input.data
+    options = getattr(data, "options", None) or {}
+    findings = [state.answer] + [n.conclusion for n in state.nodes.values()] + [
+        p for n in state.nodes.values() for p in n.problems if "max-tokens:" in p]
+    findings = [f.strip() for f in findings if f and f.strip()]
+    if not options or not findings:
+        return
+    listed = "\n".join(f"{k}. {v}" for k, v in options.items())
+    user = (f"Question: {data.question}\n\nOptions:\n{listed}\n\nFindings:\n"
+            + "\n\n".join(dict.fromkeys(findings)))
+    try:
+        response = await llm([{"role": "system", "content": ANSWER_ONLY},
+                              {"role": "user", "content": [{"type": "text", "text": user}]}], [], asyncio.Event())
+    except Exception as error:  # noqa: BLE001 - the run keeps its own outcome
+        session.append("pipeline/step", {"stage": "answer/completed",
+                                         "data": {"choice": None, "error": f"{type(error).__name__}: {error}"}})
+        return
+    reply = "".join(b.get("text", "") for b in response.message.get("content", []) if isinstance(b, dict))
+    found = _ANSWER.findall(reply)
+    choice = found[-1] if found and found[-1] in options else None
+    session.append("pipeline/step", {"stage": "answer/completed", "data": {"choice": choice}})
+    if choice:
+        state.answer = f"{state.answer.rstrip()}\n\nAnswer: {choice}".lstrip()
+        state.choice = choice
 
 
 def _choice(state: RunState) -> str | None:

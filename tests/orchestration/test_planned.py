@@ -192,6 +192,8 @@ def test_verification_record_rejects_unknown_nodes_and_inconsistent_pass():
 # --- full pipeline ----------------------------------------------------------
 
 def role_of(system: str) -> str:
+    if "You turn finished analysis into a multiple-choice answer" in system:
+        return "answer"
     if "You are the verifier" in system:
         return "verifier"
     if "All tasks of the validated plan have finished" in system:
@@ -620,7 +622,7 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
         if role == "planner":
             planner_input.append(json.dumps(req.messages[-1]["content"]))
             return text(json.dumps(plan))
-        if role == "writer":
+        if role in ("writer", "answer"):
             return text("Measured 8420.")
         node = "steps" if "You are activity_agent" in system else "link"
         tools_seen[node] = {t["name"] for t in req.tools or []}

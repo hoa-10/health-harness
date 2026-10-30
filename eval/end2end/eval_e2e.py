@@ -345,7 +345,8 @@ def save(path: Path, rec: dict) -> None:
         os.fsync(f.fileno())
 
 
-TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProtocolError")
+TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProtocolError", "ReadError",
+                    "stream ended")
 
 
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],

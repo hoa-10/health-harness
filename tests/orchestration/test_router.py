@@ -628,7 +628,7 @@ async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call
     assert result.state.choice == "A" and len(calls) == 2
     last = json.dumps(calls[-1].messages)
     assert calls[-1].tools == [] and "Mean RHR is 60 bpm." in last and "=== SENSOR DATA" not in last
-    assert any(e.type == "answer/completed" for e in result.session)
+    assert any(getattr(e, "stage", "") == "answer/completed" for e in result.session)
 
 
 async def test_answer_completion_never_guesses_without_findings(tmp_path, monkeypatch):
@@ -662,7 +662,7 @@ async def test_failed_planner_degrades_to_direct_execution(tmp_path, monkeypatch
 
     assert result.state.choice == "A" and result.state.failure is None
     assert "direct" in result.state.nodes
-    assert any(e.type == "plan/degraded" for e in result.session)
+    assert any(getattr(e, "stage", "") == "plan/degraded" for e in result.session)
 
 
 async def test_transient_provider_error_is_retried_once_on_the_same_model(monkeypatch):
