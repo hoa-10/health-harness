@@ -527,8 +527,11 @@ def change_point(b: WearableBundle, m: str) -> dict[str, Any]:
 
 # --- D. cross-signal relationships ------------------------------------------
 
-def _lag_pairs(b: WearableBundle, ma: str, mb: str, lag: int) -> tuple[list[float], list[float]]:
-    wa, wb = dict(b.window(ma)), dict(b.window(mb))
+def _lag_pairs(b: WearableBundle, ma: str, mb: str, lag: int,
+               period: str = "window") -> tuple[list[float], list[float]]:
+    """Paired values a[t], b[t+lag] over the window or over the history before it."""
+    days = b.window if period == "window" else b.history
+    wa, wb = dict(days(ma)), dict(days(mb))
     xs, ys = [], []
     for d, va in wa.items():
         vb = wb.get(d + timedelta(days=lag))
@@ -542,32 +545,41 @@ def _strength(r: float) -> str:
     return "strong" if abs(r) >= 0.6 else "moderate" if abs(r) >= 0.3 else "weak"
 
 
-def correlation_table(b: WearableBundle, ma: str, mb: str, max_lag: int = 3) -> dict[str, Any]:
-    """Raw lagged Spearman coefficients with overlap counts and no fitted judgement."""
+def _lagged(b: WearableBundle, ma: str, mb: str, max_lag: int, period: str) -> dict[int, dict[str, Any]]:
     by_lag: dict[int, dict[str, Any]] = {}
     for lag in range(-max_lag, max_lag + 1):
-        xs, ys = _lag_pairs(b, ma, mb, lag)
+        xs, ys = _lag_pairs(b, ma, mb, lag, period)
         by_lag[lag] = {"r": _r(stats.spearman(xs, ys), 3) if len(xs) >= 3 else None, "n": len(xs)}
+    return by_lag
+
+
+def correlation_table(b: WearableBundle, ma: str, mb: str, max_lag: int = 3,
+                      period: str = "window") -> dict[str, Any]:
+    """Raw lagged Spearman coefficients with overlap counts and no fitted judgement."""
     return {
         "pair": [ma, mb],
-        "by_lag": by_lag,
-        "method": "Spearman over window days; lag k pairs a[t] with b[t+k]",
+        "period": period,
+        "by_lag": _lagged(b, ma, mb, max_lag, period),
+        "method": f"Spearman over {period} days; lag k pairs a[t] with b[t+k]",
     }
 
 
-def pairwise_correlations(b: WearableBundle, metrics: Sequence[str]) -> dict[str, Any]:
-    """Raw same-day Spearman coefficient for every requested metric pair."""
+def pairwise_correlations(b: WearableBundle, metrics: Sequence[str], period: str = "window",
+                          max_lag: int = 0) -> dict[str, Any]:
+    """Raw Spearman coefficient for every requested metric pair (same day, and at each lag up to max_lag)."""
     rows = []
     for ma, mb in combinations(metrics, 2):
-        xs, ys = _lag_pairs(b, ma, mb, 0)
-        rows.append({
-            "pair": [ma, mb],
-            "r": _r(stats.spearman(xs, ys), 3) if len(xs) >= 3 else None,
-            "n": len(xs),
-        })
+        by_lag = _lagged(b, ma, mb, max_lag, period)
+        row = {"pair": [ma, mb], **by_lag[0]}
+        if max_lag:
+            row["by_lag"] = by_lag
+        rows.append(row)
     return {
         "pairs": rows,
-        "method": "same-day Spearman for all requested pairs; no ranking or strength threshold",
+        "period": period,
+        "method": f"Spearman over {period} days for all requested pairs, r/n same day"
+                  + (f", by_lag for lags -{max_lag}..+{max_lag} (a[t] with b[t+k])" if max_lag else "")
+                  + "; no ranking or strength threshold",
     }
 
 

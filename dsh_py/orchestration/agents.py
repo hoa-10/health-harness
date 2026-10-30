@@ -30,6 +30,10 @@ from dsh_py.wearable import ALL_METRICS, DOMAINS, GROUPS
 
 _A, _B = (GROUPS[g] for g in "AB")
 RAW_RELATIONSHIP_TOOLS = GROUPS["G"]
+# Neutral computation every analysis worker may need: a custom calculation over the daily values, and where a
+# series' mean shifts (segments and means only, no label).
+COMPUTE = ("run_python",)
+SEGMENTS = ("change_point",)
 
 # Kept in the analysis library only for reproducing old experiments.  Harmness
 # agents do not receive tools fitted to WearableQA answers, rule-based health
@@ -47,20 +51,20 @@ EXCLUDED_BENCHMARK_TOOLS = frozenset({
 SUBAGENTS = SubagentRegistry()
 SUBAGENTS.register("activity_agent", AgentSpec(
     "Measures and compares movement and exercise patterns over time and against suitable references.",
-    (*_A, *_B, "get_baselines"), DOMAINS["activity"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["activity"], prompt_file=True))
 SUBAGENTS.register("sleep_agent", AgentSpec(
     "Measures and compares sleep patterns, consistency, and change over time.",
-    (*_A, *_B, "get_baselines"), DOMAINS["sleep"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["sleep"], prompt_file=True))
 SUBAGENTS.register("cardio_agent", AgentSpec(
     "Measures and compares cardiovascular wearable patterns and their changes over time.",
-    (*_A, *_B, "get_baselines"), DOMAINS["cardio"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["cardio"], prompt_file=True))
 SUBAGENTS.register("correlation_agent", AgentSpec(
     "Measures relationships, agreement, and timing between recorded wearable signals.",
-    (*_A, *RAW_RELATIONSHIP_TOOLS), ALL_METRICS, prompt_file=True))
+    (*_A, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("clinical_agent", AgentSpec(
     "Interprets supplied health context together with neutral wearable measurements without assigning a "
     "precomputed diagnosis or answer choice.",
-    (*_A, *_B), ALL_METRICS, prompt_file=True))
+    (*_A, *_B, *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",
@@ -73,7 +77,7 @@ SUBAGENTS.register("dashboard_agent", AgentSpec(
     (), ALL_METRICS, prompt_file=True, planner_visible=False))
 SUBAGENTS.register("general_agent", AgentSpec(
     "Handles a small, direct wearable-data question with a focused measurement.",
-    (*_A, *_B, *RAW_RELATIONSHIP_TOOLS, "run_python"), ALL_METRICS,
+    (*_A, *_B, *SEGMENTS, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS,
     planner_visible=False, plan_allowed=False))
 
 # Read-only compatibility mapping for external callers while the registry is

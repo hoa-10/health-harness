@@ -120,6 +120,11 @@ def agent_problems(
                 " ".join((n.instructions, *n.must_report))))):
             problems.append(f"task {n.id!r}: {', '.join(sorted(hit))} has no records, so {n.agent} cannot measure "
                             "it; ask for an estimate from the agent whose role covers that, or leave it out")
+        scope = ha.AGENTS[n.agent].metrics if n.agent in ha.AGENTS else None
+        if scope and (outside := [m for m in mentioned_metrics(" ".join((n.question, n.instructions, *n.must_report)))
+                                  if m not in scope]):
+            problems.append(f"task {n.id!r}: {n.agent} cannot read {', '.join(outside)}; give that measurement to "
+                            "an agent whose role covers it")
         if n.agent == ha.EVIDENCE:
             try:
                 Query.from_dict(n.evidence_query or {})

@@ -218,11 +218,11 @@ def describe_data(b: WearableBundle, window: bool = True) -> str:
     if history_only:
         lines.append("- history only, no window values: " + ", ".join(history_only)
                      + " - not measurable in the window, but their expected window trajectory can be estimated "
-                       "from the recorded metrics they moved with in history (proxy_trajectory)")
+                       "from how the recorded metrics moved with them in the history before the window")
     if asked_missing:
         lines.append("- asked about but NOT recorded in the window: " + ", ".join(asked_missing)
                      + " - their values cannot be measured; estimate their trajectory from linked recorded "
-                       "metrics (proxy_trajectory) or report them as missing")
+                       "metrics (measured over the history, where both were recorded) or report them as missing")
     cohort = ", ".join(m for m in METRICS if m in b.cohort) or "none"
     lines.append(f"- also supplied: profile {'yes' if b.profile else 'no'}, blood panel {'yes' if b.blood else 'no'}, "
                  f"cohort reference (population percentiles) only for: {cohort}")

@@ -106,6 +106,20 @@ class LagArgs(PairArgs):
     max_lag: int = Field(default=3, ge=0, le=7)
 
 
+_RELATION_PERIOD = Field(default="window", description="window = the 28-day analysis window; history = the recorded "
+                                                       "days before it (where a metric missing from the window may "
+                                                       "still have records).")
+
+
+class RelationArgs(LagArgs):
+    period: Literal["window", "history"] = _RELATION_PERIOD
+
+
+class PairwiseArgs(MetricsArg):
+    period: Literal["window", "history"] = _RELATION_PERIOD
+    max_lag: int = Field(default=0, ge=0, le=7, description="Also report every lag up to this many days (0 = same day).")
+
+
 class RankArgs(MetricsArg):
     top: int = Field(default=5, ge=1, le=20)
 
@@ -246,7 +260,9 @@ def create_wearable_tools(
         "recovery_time": ("How fast the metric recovered from its largest multi-day deviation in the window, with a "
                           "speed label (rapid / moderate / slow / no recovery).",
                           ThresholdArgs, lambda a: an.recovery_time(data(), metric(a.metric), a.k)),
-        "change_point": ("Dates where the window mean shifts (binary segmentation).",
+        "change_point": ("Dates where a metric's window mean shifts, with the dates and mean of each segment "
+                         "(binary segmentation). Use when the question is about when or how the level changed within "
+                         "the window.",
                          MetricArg, lambda a: an.change_point(data(), metric(a.metric))),
         # D. cross-signal relationships
         "lagged_correlation": ("Spearman correlation of two metrics at lags -k..+k over the window, with the "
@@ -267,12 +283,13 @@ def create_wearable_tools(
         "correlation_table": ("Raw Spearman coefficients and overlap counts for a named pair at every requested lag. "
                               "Does not select a best lag or classify strength/direction. Use when exactly two named "
                               "signals and their same-day or lead-lag relationship must be examined.",
-                              LagArgs, lambda a: an.correlation_table(
-                                  data(), metric(a.metric_a), metric(a.metric_b), a.max_lag)),
-        "pairwise_correlations": ("Raw same-day Spearman coefficient and overlap count for every requested metric "
-                                  "pair. Does not rank pairs or classify strength. Use when three or more candidate "
-                                  "metrics must be compared.",
-                                  MetricsArg, lambda a: an.pairwise_correlations(data(), many(a.metrics))),
+                              RelationArgs, lambda a: an.correlation_table(
+                                  data(), metric(a.metric_a), metric(a.metric_b), a.max_lag, a.period)),
+        "pairwise_correlations": ("Raw Spearman coefficient and overlap count for every requested metric pair, "
+                                  "same day and optionally at each lead/lag. Does not rank pairs or classify strength. "
+                                  "Use when three or more candidate metrics must be compared.",
+                                  PairwiseArgs, lambda a: an.pairwise_correlations(
+                                      data(), many(a.metrics), a.period, a.max_lag)),
         # E. health inference
         "blood_panel_assess": ("Each blood marker flagged against clinical cut-offs, plus derived HOMA-IR, TG/HDL and "
                                "non-HDL.",
