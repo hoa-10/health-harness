@@ -45,7 +45,13 @@ class LlmProvider:
     thinking_tokens: int = 0
     extra_headers: dict[str, str] = field(default_factory=dict)
     extra_body: dict[str, Any] = field(default_factory=dict)   # extra request fields for every call
+    # further keys for the same endpoint: when a key's quota is spent the next one takes over (ResilientLlmClient)
+    extra_api_keys: tuple[str, ...] = ()
     model_chains: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def api_keys(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(k for k in (self.api_key, *self.extra_api_keys) if k)) or (self.api_key,)
 
     def __post_init__(self) -> None:
         missing = [r for r in ROLES if not self.models.get(r)]
@@ -98,13 +104,12 @@ def iteracompute(
     and the existing lowercase ``itera_api_key`` are accepted for compatibility
     with local .env files; the secret is never copied into source or logs.
     """
-    key = (
-        api_key
-        or os.environ.get("ITERACOMPUTE_API_KEY")
-        or os.environ.get("ITERA_API_KEY")
-        or os.environ.get("itera_api_key")
-        or ""
-    )
+    # Every configured key, first one first: one key, or comma-separated lists (the SDK runner's list too).
+    singles = [api_key] if api_key else [os.environ.get(n) for n in ("ITERACOMPUTE_API_KEY", "ITERA_API_KEY",
+                                                                     "itera_api_key")]
+    lists = [] if api_key else [os.environ.get(n, "") for n in ("ITERACOMPUTE_API_KEYS", "SDK_AGENT_API_KEYS")]
+    keys = list(dict.fromkeys(k.strip() for k in [*singles, *",".join(lists).split(",")] if k and k.strip()))
+    key = keys[0] if keys else ""
     if not key:
         raise ValueError(
             "no IteraCompute API key: set ITERACOMPUTE_API_KEY (or legacy itera_api_key)"
@@ -115,6 +120,7 @@ def iteracompute(
         name="iteracompute",
         base_url=(base_url or os.environ.get("ITERACOMPUTE_BASE_URL", ITERACOMPUTE_BASE_URL)).rstrip("/"),
         api_key=key,
+        extra_api_keys=tuple(keys[1:]),
         models=dict.fromkeys(ROLES, selected_model),
         timeout=float(os.environ.get("ITERACOMPUTE_TIMEOUT", "600")),
         max_parallel=max(1, int(os.environ.get("ITERACOMPUTE_MAX_PARALLEL", "2"))),
@@ -143,13 +149,28 @@ def provider_by_name(name: str) -> LlmProvider:
 TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure
 
 
+# Keys whose quota is spent or that the endpoint rejects, for the whole process: every later run skips them.
+_SPENT_KEYS: set[str] = set()
+_SPENT_MARKERS = (
+    "monthly token quota", "quota exhausted", "insufficient_quota", "quota exceeded", "exceeded monthly quota",
+    "token balance exhausted", "insufficient_credits", "insufficient balance", "invalid_api_key",
+    "invalid api key", "authentication failed", "http 401", "http 402", "http 403",
+)
+
+
+def key_spent(exc: Exception) -> bool:
+    """This key cannot serve again (quota spent, unpaid or rejected); a plain rate limit is not."""
+    message = str(exc).lower()
+    return any(marker in message for marker in _SPENT_MARKERS)
+
+
 def dropped_connection(exc: Exception) -> bool:
-    """The request was lost in transit or by an overloaded gateway (not refused by the model or its quota)."""
+    """The request was lost in transit, by an overloaded gateway or to a rate limit: worth one more try."""
     if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, TimeoutError)):
         return True
     message = str(exc).lower()
-    return (any(token in message for token in ("stream ended", "connection reset"))
-            or re.search(r"http (502|503|504)\b", message) is not None)
+    return (any(token in message for token in ("stream ended", "connection reset", "rate limit"))
+            or re.search(r"http (429|502|503|504)\b", message) is not None)
 
 
 def retryable_reason(exc: Exception) -> str | None:
@@ -202,13 +223,19 @@ class ResilientLlmClient:
         self._unavailable_until: dict[int, float] = {}
         self._last_errors: dict[int, Exception] = {}
         self._limits = [asyncio.Semaphore(provider.max_parallel) for provider in self.providers]
-        self._adapters = [DeepSeekAdapter(
-            api_key=provider.api_key,
-            base_url=provider.base_url,
-            timeout=provider.timeout,
-            extra_headers=provider.extra_headers,
-            extra_body=provider.extra_body,
-        ) for provider in self.providers]
+        self._adapters: dict[tuple[int, str], DeepSeekAdapter] = {}
+
+    def _adapter(self, provider_index: int, key: str) -> DeepSeekAdapter:
+        if (provider_index, key) not in self._adapters:
+            provider = self.providers[provider_index]
+            self._adapters[(provider_index, key)] = DeepSeekAdapter(
+                api_key=key,
+                base_url=provider.base_url,
+                timeout=provider.timeout,
+                extra_headers=provider.extra_headers,
+                extra_body=provider.extra_body,
+            )
+        return self._adapters[(provider_index, key)]
 
     def _emit(self, event: dict[str, Any]) -> None:
         clean = dict(event)
@@ -241,9 +268,7 @@ class ResilientLlmClient:
         async def llm(messages, tools, signal):
             now = time.monotonic()
             last_error: Exception | None = None
-            for provider_index, (provider, adapter, limit) in enumerate(
-                zip(self.providers, self._adapters, self._limits)
-            ):
+            for provider_index, (provider, limit) in enumerate(zip(self.providers, self._limits)):
                 if self._unavailable_until.get(provider_index, 0.0) > now:
                     self._emit({
                         "role": role, "provider": provider.name, "model": provider.models[role],
@@ -261,11 +286,18 @@ class ResilientLlmClient:
                     reply_limit += provider.thinking_tokens
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
-                    for retry in (False, True):
+                    retried = False
+                    while True:
+                        key = next((k for k in provider.api_keys if k not in _SPENT_KEYS), None)
+                        if key is None:
+                            last_error = LlmRequestError(
+                                f"{provider.name}: all {len(provider.api_keys)} API keys are spent (quota exhausted)")
+                            provider_failed = True
+                            break
                         started = time.perf_counter()
                         try:
                             async with limit:
-                                response = await adapter.complete(LlmRequest(
+                                response = await self._adapter(provider_index, key).complete(LlmRequest(
                                     model=selected_model,
                                     messages=messages,
                                     tools=tools,
@@ -274,6 +306,16 @@ class ResilientLlmClient:
                                     max_tokens=reply_limit,
                                 ))
                         except Exception as exc:
+                            if key_spent(exc):
+                                # this key is done for the whole process; the next configured key takes over
+                                _SPENT_KEYS.add(key)
+                                self._emit({
+                                    "role": role, "provider": provider.name, "model": selected_model,
+                                    "outcome": "failure", "reason": "key_spent",
+                                    "key": f"{provider.api_keys.index(key) + 1}/{len(provider.api_keys)}",
+                                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+                                })
+                                continue
                             reason = retryable_reason(exc)
                             self._emit({
                                 "role": role, "provider": provider.name, "model": selected_model,
@@ -284,8 +326,9 @@ class ResilientLlmClient:
                                 raise
                             last_error = exc
                             provider_failed = True
-                            if not retry and dropped_connection(exc):
-                                # a dropped connection says nothing about the model: try it once more
+                            if not retried and dropped_connection(exc):
+                                # a dropped connection or rate limit says nothing about the model: one more try
+                                retried = True
                                 await asyncio.sleep(TRANSIENT_RETRY_DELAY)
                                 continue
                             break
@@ -295,6 +338,8 @@ class ResilientLlmClient:
                             "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
                         })
                         return response
+                    if key is None:
+                        break
                     if model_index + 1 < len(models):
                         self.route_events.append({
                             "from_provider": provider.name, "to_provider": provider.name,

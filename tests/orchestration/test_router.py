@@ -275,16 +275,16 @@ async def test_resilient_client_falls_back_provider_and_opens_circuit(monkeypatc
     second = await llm([], [], None)
 
     assert first.message["content"][0]["text"] == second.message["content"][0]["text"] == "local ok"
+    # a spent quota belongs to the key, not the model: primary's only key is skipped for every model
     assert calls == [
         (primary.base_url, "primary-a"),
-        (primary.base_url, "primary-b"),
         (fallback.base_url, "local-model"),
         (fallback.base_url, "local-model"),
     ]
     assert llm.context_window == 32768
     assert llm.max_output_tokens == 1024
     assert any(e["provider"] == "primary" and e["outcome"] == "failure" for e in events)
-    assert any(e["provider"] == "primary" and e["outcome"] == "skipped" for e in events)
+    assert any(e["provider"] == "primary" and e.get("reason") == "key_spent" for e in events)
     assert events[-1]["provider"] == "local" and events[-1]["outcome"] == "success"
 
 
