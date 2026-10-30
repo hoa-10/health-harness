@@ -755,3 +755,13 @@ def test_question_tasks_and_worker_conclusions():
                               "- steps 4200 a day (bottom third)\nMissing: none - all delivered")
     assert r["status"] == "complete" and r["conclusion"] == "low fitness" and "4200" in r["evidence"]
     assert ha.parse_worker_reply("x\nMissing: No HRV records")["missing"] == ["No HRV records"]
+
+
+def test_hard_workers_get_more_tool_room_and_a_prompt_that_keeps_them_focused():
+    """Hard tasks combine several measurements, so a worker may need more calls than a medium answer; the
+    prompt makes the larger budget a ceiling, not a target."""
+    hard, medium = ha.LEVEL_LOOP_BUDGETS["hard"], ha.LEVEL_LOOP_BUDGETS["medium"]
+    assert hard.max_tool_calls >= 10 and hard.max_steps >= 8
+    assert hard.max_tool_calls > medium.max_tool_calls
+    prompt = hp.LEVELS["hard"]
+    assert "When to stop" in prompt and "ceiling, not a target" in prompt
