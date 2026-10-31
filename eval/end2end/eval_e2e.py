@@ -26,6 +26,7 @@ from dsh_py.llm.base import LlmRequest  # noqa: E402
 from dsh_py.llm.deepseek_adapter import DeepSeekAdapter  # noqa: E402
 from dsh_py.orchestration.planned import RunConfig  # noqa: E402
 from dsh_py.runner import provider_by_name, run_task  # noqa: E402
+import dsh_py.llm.providers as providers_module  # noqa: E402
 
 HERE = Path(__file__).parent
 WORK = HERE / "work"
@@ -116,11 +117,25 @@ def is_provider_exhaustion(message: str | None) -> bool:
     ))
 
 
+MAX_INFRA_IN_A_ROW = int(os.environ.get("E2E_MAX_INFRA_ERRORS", "10"))   # consecutive outages that end the run
+INFRA_BACKOFF_SECONDS = float(os.environ.get("E2E_INFRA_BACKOFF", "30"))
+
+
+def infra_action(message: str, in_a_row: int) -> str:
+    """'stop' when no key can serve any more or outages keep coming; else 'skip' the question (it is not
+    recorded, so the next run retries it) and carry on with the others."""
+    if "keys are spent" in message or in_a_row >= MAX_INFRA_IN_A_ROW:
+        return "stop"
+    return "skip"
+
+
 async def server_up(provider) -> bool:
+    # a key whose quota is spent answers /models with 401: check with one that can still serve
+    key = next((k for k in provider.api_keys if k not in providers_module._SPENT_KEYS), provider.api_key)
     try:
         # /models can be slow on a busy provider even while chat completions are healthy.
         async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.get(provider.base_url + "/models", headers={"Authorization": f"Bearer {provider.api_key}"})
+            r = await c.get(provider.base_url + "/models", headers={"Authorization": f"Bearer {key}"})
             return r.status_code == 200
     except httpx.HTTPError:
         return False
@@ -493,6 +508,8 @@ async def main() -> None:
         if not await server_up(provider):
             sys.exit(f"model server is not reachable at {provider.base_url} - start it first")
         WORK.mkdir(parents=True, exist_ok=True)
+        infra_in_a_row = 0
+
         async def handle(job: tuple[dict, str]) -> tuple[dict, str, dict]:
             row, mode = job
             try:
@@ -501,9 +518,17 @@ async def main() -> None:
                              if mode == "harness"
                              else run_direct(row, provider))
             except InfraError as e:
-                raise InfraError(f"server went away ({e}); rerun to resume") from e
+                nonlocal infra_in_a_row
+                infra_in_a_row += 1
+                if infra_action(str(e), infra_in_a_row) == "stop":
+                    raise InfraError(f"server went away ({e}); rerun to resume") from e
+                print(f"[{run_name}] {row['id']}: infrastructure error, skipped for the next run "
+                      f"({infra_in_a_row} in a row): {str(e)[:160]}", flush=True)
+                await asyncio.sleep(INFRA_BACKOFF_SECONDS * infra_in_a_row)
+                return None
             except Exception as e:  # noqa: BLE001 - a crash in the harness is a wrong answer, kept for analysis
                 res = {"choice": None, "failure": f"crash: {type(e).__name__}: {e}"[:500], "seconds": 0}
+            infra_in_a_row = 0
             selected_role = res.get("tier") if mode == "harness" else "medium"
             selected_model = provider.models.get(selected_role, model)
             actual = res.get("actual_backend") or {}
@@ -519,8 +544,10 @@ async def main() -> None:
 
         completed = 0
 
-        async def record(worker_id: int, job: tuple[dict, str], result: tuple[dict, str, dict]) -> None:
+        async def record(worker_id: int, job: tuple[dict, str], result: tuple[dict, str, dict] | None) -> None:
             nonlocal completed
+            if result is None:   # skipped after an infrastructure error: not saved, so the next run retries it
+                return
             row, mode, rec = result
             rec["worker"] = worker_id
             save(results_path, rec)
