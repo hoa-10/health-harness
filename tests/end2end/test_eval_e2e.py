@@ -207,3 +207,33 @@ def test_saved_routes_take_the_last_successful_jev_decision(tmp_path):
 def test_default_temperature_follows_qwen_thinking_mode_guidance():
     import eval.end2end.eval_e2e as e
     assert e.DEFAULT_TEMPERATURE == "0.6"
+
+
+def test_an_infrastructure_error_skips_the_question_until_keys_run_out_or_errors_keep_coming():
+    """A transient outage costs one question (rerun next time), not the whole run; spent keys or a long
+    streak of outages stop it."""
+    from eval.end2end.eval_e2e import infra_action
+    assert infra_action("HTTP 503: upstream unavailable", in_a_row=1) == "skip"
+    assert infra_action("iteracompute: all 17 API keys are spent (quota exhausted)", in_a_row=1) == "stop"
+    assert infra_action("HTTP 502: bad gateway", in_a_row=10) == "stop"
+
+
+async def test_server_check_uses_a_key_that_is_not_spent(monkeypatch):
+    import dsh_py.llm.providers as providers
+    from eval.end2end import eval_e2e
+    from dsh_py.llm.providers import LlmProvider, ROLES
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"),
+                           extra_api_keys=("k2",))
+    providers._SPENT_KEYS.add("k1")
+    seen = []
+
+    class Client:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, headers):
+            seen.append(headers["Authorization"])
+            return type("R", (), {"status_code": 200})()
+
+    monkeypatch.setattr(eval_e2e.httpx, "AsyncClient", Client)
+    assert await eval_e2e.server_up(provider) and seen == ["Bearer k2"]
