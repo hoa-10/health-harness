@@ -631,3 +631,48 @@ async def test_a_plain_rate_limit_does_not_spend_the_key(monkeypatch):
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     await ResilientLlmClient([provider]).for_role("easy")([], [], None)
     assert used == ["k1", "k1"] and providers._SPENT_KEYS == set()
+
+
+# --- thinking only where decisions are made ----------------------------------------------------------------
+
+def _thinking_provider():
+    return LlmProvider(name="itera", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"),
+                       max_tokens=2048, thinking_tokens=4096, extra_body={"reasoning_effort": "low"},
+                       thinking_off_body={"reasoning_effort": "none"})
+
+
+async def test_only_the_planner_and_the_writer_think(tmp_path, monkeypatch):
+    seen = []
+    plan = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "instructions": "Measure mean rhr.",
+                                  "must_report": ["mean rhr"], "depends_on": []}]})
+
+    async def fake_complete(self, req: LlmRequest):
+        system = req.messages[0]["content"]
+        role = ("planner" if "You are the planner" in system else
+                "writer" if "All tasks of the validated plan have finished" in system else "node")
+        seen.append((role, self.extra_body.get("reasoning_effort"), req.max_tokens))
+        if role == "planner":
+            return _text(plan)
+        if role == "writer":
+            return _text("Answer: A\nMean RHR 60 bpm.")
+        return _text("CONCLUSION: mean rhr 60 bpm\nEVIDENCE: summarize rhr mean 60 bpm")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    await runner.run_task(_mc_task(), provider=_thinking_provider(), tier="hard", workspace=tmp_path,
+                          config=RunConfig(output_policy=False))
+    by_role = {role: (effort, cap) for role, effort, cap in seen}
+    assert by_role["planner"] == ("low", 2048 + 4096) and by_role["writer"] == ("low", 2048 + 4096)
+    assert by_role["node"] == ("none", 2048)
+
+
+async def test_direct_answers_do_not_think(tmp_path, monkeypatch):
+    seen = []
+
+    async def fake_complete(self, req: LlmRequest):
+        seen.append((self.extra_body.get("reasoning_effort"), req.max_tokens))
+        return _text("Answer: A\nMean RHR 60 bpm.")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    await runner.run_task(_mc_task(), provider=_thinking_provider(), tier="easy", workspace=tmp_path,
+                          config=RunConfig(output_policy=False))
+    assert seen and all(effort == "none" and cap == 512 for effort, cap in seen)
