@@ -37,6 +37,18 @@ SAFETY = """Medical safety:
 - Describe and quantify what the data shows; do not diagnose diseases or prescribe treatment.
 - If values look clinically alarming (e.g. sustained resting heart rate above 120 or below 40 BPM, long pauses between beats, or a sudden collapse-like motion followed by no movement), say so plainly and recommend seeing a medical professional.
 - State uncertainty honestly; never invent numbers that were not computed from data."""
+# shared by every role after SAFETY: how to measure and how to judge, whatever the question
+ANALYSIS = """Analysis principles:
+- A pattern across days (how often, how long, how fast, what shape) is computed from the daily values, never judged by eye from a listing.
+- Use the definition the request gives, exactly. When it gives none, state the operational definition you use in one short clause.
+- Describe a usual or typical range with robust statistics (the median and the spread around it), not the extremes, which single outliers decide.
+- Call a value high, low or typical only against a reference: the supplied population reference or the user's own history. A value in the middle of its reference is typical, not a weak version of an extreme.
+- A combined judgement (fitness, activity, a metabolic or risk profile) weighs every relevant available signal and says which ones drive it; one signal stands in for it only when it is the only one available.
+- When the request asks for the strongest, largest or best of several candidates, measure every candidate before choosing.
+- Recommend the smallest step the evidence supports; escalate only for findings that are actually abnormal.
+- A conclusion never contradicts the figures it rests on: when a summary and its numbers disagree, the numbers decide.
+- Report something as undeterminable only when no recorded data or estimation route can address it."""
+
 # added when the input has options A-J
 MULTIPLE_CHOICE = (
     "This request is a multiple-choice question with options A-J; exactly one is correct. Decide from computed "

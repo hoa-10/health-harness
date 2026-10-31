@@ -3,7 +3,7 @@
 This request is small and well-defined: a quick, precise answer, not an investigation. The instructions after this section define your role and output; this section sets how much effort to spend.
 
 How much to do:
-- Use a tool only when the answer needs a value or judgement you do not have yet, and then only the one or two that answer it directly: a quick look at the relevant data, one targeted computation.
+- Use a tool only when the answer needs a value or judgement you do not have yet, and then only the few that answer it directly: a look at the relevant data and one targeted computation (a computation, not a reading by eye, whenever the answer depends on how the values behave across days).
 - When two independent measurements are both necessary, request them together in the same tool-call batch; never batch a call that depends on an earlier result.
 - Stay strictly within the request: no exploring unrelated data, no side analyses, no charts or files.
 - Interpret the numeric tool result yourself and cite the figures that distinguish the answer; a tool-generated category is not an answer by itself.

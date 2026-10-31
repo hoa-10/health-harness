@@ -25,7 +25,7 @@ from dsh_py.engine.session.log import SessionLog
 from dsh_py.engine.system_prompt import SystemPromptAssembly
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.orchestration.subagent_registry import AgentSpec, SubagentRegistry
-from dsh_py.prompts import LEVELS, ROLE, SAFETY, SPECIALIST_METHOD
+from dsh_py.prompts import ANALYSIS, LEVELS, ROLE, SAFETY, SPECIALIST_METHOD
 from dsh_py.wearable import ALL_METRICS, DOMAINS, GROUPS
 
 _A, _B = (GROUPS[g] for g in "AB")
@@ -91,7 +91,7 @@ WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker 
 
 # Hard convergence budgets for direct turns and planned workers. The final hard writer gets no tools.
 LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
-    "easy": LoopBudget(max_steps=3, max_tool_calls=2, max_tool_errors=1, max_no_progress_steps=1),
+    "easy": LoopBudget(max_steps=4, max_tool_calls=3, max_tool_errors=1, max_no_progress_steps=1),
     "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),
     "hard": LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2),
 }
@@ -121,7 +121,7 @@ def system_prompt(level: str, prompt: str, *sections: str) -> SystemPromptAssemb
     """Level first (how much to do), then the role's own prompt, the safety rules and any
     further sections (a task contract, the multiple-choice rule, the clock)."""
     sp = SystemPromptAssembly()
-    for order, text in enumerate((LEVELS[level], prompt, SAFETY, *sections)):
+    for order, text in enumerate((LEVELS[level], prompt, SAFETY, ANALYSIS, *sections)):
         if text:
             sp.register_section(f"s{order}", order, text)
     return sp

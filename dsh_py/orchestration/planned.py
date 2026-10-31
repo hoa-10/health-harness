@@ -50,7 +50,7 @@ class RunConfig:
     max_parallel: int = 4
     max_node_attempts: int = 2      # first try + 1 retry of an empty or broken reply
     max_llm_calls: int = 80         # across planner, all agents (every step) and the decision
-    max_seconds: float = 1200.0
+    max_seconds: float = 1800.0      # a thinking model on the hard pipeline needs more than 20 minutes
     literature_search: bool = True  # False without internet: no evidence_agent (PubMed / Europe PMC)
     output_policy: bool = True      # False for benchmark scoring: release the writer's answer without judge/gates
     # General loop components. Legacy behavior stays the default until the
