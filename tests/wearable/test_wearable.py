@@ -301,4 +301,4 @@ def test_history_summary_reports_robust_statistics_not_a_percentile_usual_range(
     out = an.history_summary(b, "rhr")
     assert "median" in out and "nmad" in out and not any("p10" in k or "usual" in k for k in out)
     schemas = {d.name: d.to_schema().description for d in create_wearable_tools(b, list(WEARABLE_TOOLS), ["rhr"])}
-    assert "p10" not in schemas["get_history"] and "usual range" not in schemas["get_baselines"]
+    assert "p10" not in schemas["get_history"]

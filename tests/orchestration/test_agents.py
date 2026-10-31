@@ -147,3 +147,14 @@ def test_easy_answers_may_read_then_compute_then_check_and_hard_runs_have_room_t
     from dsh_py.orchestration.planned import RunConfig
     assert ha.LEVEL_LOOP_BUDGETS["easy"].max_tool_calls >= 3
     assert RunConfig().max_seconds >= 1800
+
+
+
+def test_no_tool_repeats_what_the_input_already_shows_or_another_tool_returns():
+    """Profile, cohort percentiles and metric ids are in every agent's input; history baselines come from
+    get_history. Duplicates cost schema tokens on every call and split the model's choice."""
+    from dsh_py.wearable.tools import WEARABLE_TOOLS
+    gone = {"get_profile", "get_cohort_reference", "resolve_metric", "get_baselines"}
+    assert gone.isdisjoint(WEARABLE_TOOLS)
+    assert gone.isdisjoint(tool for spec in ha.AGENTS.values() for tool in spec.tools)
+    assert "get_history" in ha.AGENTS["activity_agent"].tools
