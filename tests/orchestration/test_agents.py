@@ -128,3 +128,22 @@ def test_analysis_workers_can_compute_and_segment_without_calibrated_tools():
         assert "run_python" in ha.AGENTS[name].tools, name
     for name in (*ha.SPECIALISTS, ha.GENERAL):
         assert "change_point" in ha.AGENTS[name].tools, name
+
+
+def test_every_role_shares_general_analysis_principles_without_naming_tools_or_question_types():
+    from dsh_py.prompts import ANALYSIS
+    from dsh_py.wearable.tools import WEARABLE_TOOLS
+    for name in ha.AGENTS:
+        assert ANALYSIS in ha.system_prompt("easy", ha.agent_prompt(name)).render()
+    text = ANALYSIS.lower()
+    assert not [t for t in WEARABLE_TOOLS if t in text]                 # the tools describe themselves
+    for phrase in ("recovery", "excursion", "phenotype", "diagnosis", "concordance", "option"):
+        assert phrase not in text                                       # no benchmark question types
+    for principle in ("by eye", "definition", "robust", "reference", "every relevant", "smallest", "contradict"):
+        assert principle in text
+
+
+def test_easy_answers_may_read_then_compute_then_check_and_hard_runs_have_room_to_think():
+    from dsh_py.orchestration.planned import RunConfig
+    assert ha.LEVEL_LOOP_BUDGETS["easy"].max_tool_calls >= 3
+    assert RunConfig().max_seconds >= 1800
