@@ -630,7 +630,8 @@ async def test_a_plain_rate_limit_does_not_spend_the_key(monkeypatch):
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     await ResilientLlmClient([provider]).for_role("easy")([], [], None)
-    assert used == ["k1", "k1"] and providers._SPENT_KEYS == set()
+    # the limited key rests and the next serves; it is never marked spent
+    assert used == ["k1", "k2"] and providers._SPENT_KEYS == set()
 
 
 # --- thinking only where decisions are made ----------------------------------------------------------------

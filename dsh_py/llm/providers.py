@@ -163,6 +163,18 @@ _SPENT_MARKERS = (
 )
 
 
+# Keys resting after a rate limit (per-minute caps are per account), until a monotonic time; process-wide.
+_KEY_REST_UNTIL: dict[str, float] = {}
+KEY_REST_SECONDS = 60.0
+MAX_KEY_RESTS = 3   # per call and key: a server that only ever answers 429 still ends in an error
+
+
+def rate_limited(exc: Exception) -> bool:
+    """A temporary per-account limit (HTTP 429 / rate limit), not a spent or rejected key."""
+    message = str(exc).lower()
+    return ("http 429" in message or "rate limit" in message or "rate_limit" in message) and not key_spent(exc)
+
+
 def key_spent(exc: Exception) -> bool:
     """This key cannot serve again (quota spent, unpaid or rejected); a plain rate limit is not."""
     message = str(exc).lower()
@@ -295,8 +307,15 @@ class ResilientLlmClient:
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
                     retried = False
+                    rests = 0
                     while True:
-                        key = next((k for k in provider.api_keys if k not in _SPENT_KEYS), None)
+                        live = [k for k in provider.api_keys if k not in _SPENT_KEYS]
+                        ready = [k for k in live if _KEY_REST_UNTIL.get(k, 0.0) <= time.monotonic()]
+                        if live and not ready:
+                            # every live key is resting after a rate limit: wait for the first one to return
+                            await asyncio.sleep(max(0.0, min(_KEY_REST_UNTIL[k] for k in live) - time.monotonic()))
+                            continue
+                        key = ready[0] if ready else None
                         if key is None:
                             last_error = LlmRequestError(
                                 f"{provider.name}: all {len(provider.api_keys)} API keys are spent (quota exhausted)")
@@ -320,6 +339,17 @@ class ResilientLlmClient:
                                 self._emit({
                                     "role": role, "provider": provider.name, "model": selected_model,
                                     "outcome": "failure", "reason": "key_spent",
+                                    "key": f"{provider.api_keys.index(key) + 1}/{len(provider.api_keys)}",
+                                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
+                                })
+                                continue
+                            if rate_limited(exc) and rests < MAX_KEY_RESTS * len(provider.api_keys):
+                                # the account's per-minute limit: this key rests, the next one serves now
+                                rests += 1
+                                _KEY_REST_UNTIL[key] = time.monotonic() + KEY_REST_SECONDS
+                                self._emit({
+                                    "role": role, "provider": provider.name, "model": selected_model,
+                                    "outcome": "failure", "reason": "key_rate_limited",
                                     "key": f"{provider.api_keys.index(key) + 1}/{len(provider.api_keys)}",
                                     "elapsed_ms": round((time.perf_counter() - started) * 1000, 3),
                                 })

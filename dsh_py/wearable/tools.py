@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Collection, Literal
@@ -186,7 +188,10 @@ def create_wearable_tools(
         fs.write_text(str(work_dir / "data.json"), json.dumps(payload))
         script = work_dir / "script.py"
         fs.write_text(str(script), a.code)
-        res = await shell.run(ShellExecRequest(command=f'python "{script}"', workdir=str(work_dir),
+        # The interpreter running the harness, unless DSH_PYTHON_DIR puts another one first on PATH: a bare
+        # "python" may not exist (on Windows it can be the Microsoft Store alias, exit 9009).
+        exe = "python" if os.environ.get("DSH_PYTHON_DIR") else f'"{sys.executable}"'
+        res = await shell.run(ShellExecRequest(command=f'{exe} "{script}"', workdir=str(work_dir),
                                                timeout_seconds=a.timeout_seconds))
         return {"exit_code": res.exit_code, "stdout": res.stdout[-8000:], "stderr": res.stderr[-4000:],
                 "timed_out": res.timed_out}
