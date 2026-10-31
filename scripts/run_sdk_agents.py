@@ -12,10 +12,15 @@ Configuration is read from ``.env`` and the process environment.  Useful keys:
 ``QWEN_BASE_URL`` (or the existing ``LOCAL_LLM_BASE_URL``),
 ``QWEN_API_KEY``, ``QWEN_MODEL``,
 ``BENCHMARK_SDKS``, ``BENCHMARK_LIMIT`` and ``BENCHMARK_TIMEOUT_SECONDS`` (per attempt, default 180).
+Set ``SDK_AGENT_BACKEND=iteracompute`` for hosted Qwen and provide comma-separated
+``SDK_AGENT_API_KEYS`` in the ignored .env. Results go to separate
+sdk_agents_itera_* files. Both SDKs use a short-lived loopback relay that adds
+authentication and rotates only keys explicitly rejected or exhausted upstream.
 Each transient item failure is retried once. Before every attempt the runner waits until llama-server's
 ``/slots`` shows no request still running, so one timed-out item cannot make the next ones queue and time out.
 The default run uses both SDKs, every row, one request at a time, and resumes
 successful rows already present in the JSONL output.
+Progress is printed with timestamps and appended to ``work_runs/sdk_agents.log``.
 
 Codex custom providers use the OpenAI Responses protocol.  The llama.cpp
 server therefore needs a recent build that implements ``POST /v1/responses``.
@@ -28,13 +33,19 @@ same deterministic, read-only wearable calculations used by Antigravity.
 from __future__ import annotations
 
 import asyncio
+import http.server
 import json
 import os
 import re
+import secrets
 import sys
+import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -49,9 +60,12 @@ from dsh_py.wearable import analysis as wearable_analysis  # noqa: E402
 QUESTIONS_FILE = ROOT / "data" / "wearableqa_test.parquet"
 OUTPUT_DIR = ROOT / "work_runs"
 BENCHMARK_PROTOCOL = "neutral_tools_v2"
-RUNNER_VERSION = "sdk-resilient-context-v3"
+RUNNER_VERSION = "sdk-key-failover-v4"
 OUTPUT_FILE = OUTPUT_DIR / "sdk_agents_neutral_comparison.jsonl"
 SUMMARY_FILE = OUTPUT_DIR / "sdk_agents_neutral_summary.json"
+REMOTE_OUTPUT_FILE = OUTPUT_DIR / "sdk_agents_itera_comparison.jsonl"
+REMOTE_SUMMARY_FILE = OUTPUT_DIR / "sdk_agents_itera_summary.json"
+LOG_FILE = OUTPUT_DIR / "sdk_agents.log"
 CONTEXT_FILE = OUTPUT_DIR / ".sdk_agent_context.json"
 SDKS = ("codex_sdk", "antigravity_sdk")
 LIMIT: int | None = None
@@ -62,6 +76,7 @@ MCP_STARTUP_TIMEOUT_SECONDS = 30
 MCP_TOOL_TIMEOUT_SECONDS = 30
 CODEX_INTERRUPT_TIMEOUT_SECONDS = 10
 CODEX_CONTEXT_WINDOW = 32768
+CODEX_REMOTE_CONTEXT_WINDOW = 131072
 # Compact well before llama.cpp's hard window. This leaves room for the next
 # model response and prevents a long Qwen ReAct turn from making the following
 # request exceed n_ctx.
@@ -123,6 +138,15 @@ def load_env(path: Path = ROOT / ".env") -> None:
             continue
         key, value = line.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+def log_progress(message: str) -> None:
+    """Show runner progress and append the same timestamped line to a local log."""
+    line = f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] {message}"
+    print(line, flush=True)
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LOG_FILE.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
 
 
 def _success(summary: str, data: Any) -> dict[str, Any]:
@@ -385,6 +409,8 @@ _RETRYABLE_ERROR_MARKERS = (
     "temporarily unavailable",
     "service unavailable",
     "http 429",
+    "status 429",
+    "rate limit",
     "http 502",
     "http 503",
     "http 504",
@@ -407,7 +433,206 @@ def is_retryable_error(exc: BaseException) -> bool:
     return any(marker in detail for marker in _RETRYABLE_ERROR_MARKERS)
 
 
+def is_key_exhausted(exc: BaseException) -> bool:
+    """Rotate only for explicit per-key quota exhaustion, never a plain 429."""
+    detail = str(exc).lower()
+    return any(marker in detail for marker in (
+        "monthly token quota", "quota exhausted", "insufficient_quota",
+        "quota exceeded", "exceeded monthly quota", "token balance exhausted",
+    ))
+
+
+def is_key_unusable(exc: BaseException) -> bool:
+    detail = str(exc).lower()
+    return is_key_exhausted(exc) or "invalid_api_key" in detail or "authentication failed" in detail
+
+
+def is_temporary_rate_limit(exc: BaseException) -> bool:
+    detail = str(exc).lower()
+    return ("429" in detail or "rate limit" in detail) and not is_key_exhausted(exc)
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    detail = f"{type(exc).__name__}: {exc}".lower()
+    return "timeout" in detail or "timed out" in detail or "deadline exceeded" in detail
+
+
+def safe_error(exc: BaseException, keys: list[str]) -> str:
+    detail = f"{type(exc).__name__}: {exc}"
+    for key in keys:
+        if key:
+            detail = detail.replace(key, "[REDACTED]")
+    return re.sub(r"(?i)Bearer\s+sk-[A-Za-z0-9_-]+", "Bearer [REDACTED]", detail)
+
+
+@dataclass
+class ApiKeyPool:
+    keys: list[str]
+    index: int = 0
+
+    @classmethod
+    def from_environment(cls) -> "ApiKeyPool":
+        raw = os.getenv("SDK_AGENT_API_KEYS", "")
+        candidates = [key.strip() for key in raw.split(",") if key.strip()]
+        if not candidates:
+            fallback = (os.getenv("ITERA_API_KEY") or os.getenv("ITERACOMPUTE_API_KEY")
+                        or os.getenv("itera_api_key") or os.getenv("QWEN_API_KEY")
+                        or os.getenv("LLM_API_KEY") or "sk-1")
+            candidates = [fallback]
+        return cls(list(dict.fromkeys(candidates)))
+
+    def current(self) -> tuple[int, str]:
+        return self.index, self.keys[self.index]
+
+    def advance_exhausted(self) -> tuple[int, str] | None:
+        if self.index + 1 >= len(self.keys):
+            return None
+        self.index += 1
+        return self.current()
+
+
+class AuthenticatedRelay:
+    """Loopback-only relay: Antigravity's local config does not send API auth.
+
+    It injects the current key for Chat Completions and rotates only when the
+    upstream explicitly says the key is unusable. No key is written to disk or
+    included in its local URL. The random path isolates this short-lived relay
+    from unrelated local clients.
+    """
+
+    def __init__(self, upstream: str, pool: ApiKeyPool):
+        self.upstream = upstream.rstrip("/")
+        self.pool = pool
+        self._lock = threading.Lock()
+        self._token = secrets.token_urlsafe(24)
+        self._server: http.server.ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.base_url = ""
+
+    def __enter__(self) -> "AuthenticatedRelay":
+        relay = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                pass  # never log request paths, headers, or credentials
+
+            def do_POST(self) -> None:
+                self._forward()
+
+            def do_GET(self) -> None:
+                self._forward()
+
+            def _forward(self) -> None:
+                prefix = f"/{relay._token}/v1/"
+                if not self.path.startswith(prefix):
+                    self.send_error(404)
+                    return
+                endpoint = self.path[len(prefix):]
+                if endpoint not in ("chat/completions", "responses", "models"):
+                    self.send_error(404)
+                    return
+                size = int(self.headers.get("Content-Length", "0"))
+                if size > 2_000_000:
+                    self.send_error(413)
+                    return
+                body = self.rfile.read(size) if size else None
+                if endpoint == "chat/completions" and body:
+                    try:
+                        payload = json.loads(body)
+                        if isinstance(payload, dict):
+                            # IteraCompute accepts this parameter; without it Qwen
+                            # may spend most of the 8K output budget on thoughts.
+                            payload["reasoning_effort"] = "none"
+                            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self.send_error(400, "invalid JSON request")
+                        return
+                rate_waited = False
+                for _ in range(len(relay.pool.keys) + 1):
+                    with relay._lock:
+                        key_index, key = relay.pool.current()
+                    headers = {"Authorization": f"Bearer {key}"}
+                    if body is not None:
+                        headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
+                    request = urllib.request.Request(
+                        f"{relay.upstream}/{endpoint}", data=body, headers=headers,
+                        method=self.command,
+                    )
+                    started = time.perf_counter()
+                    log_progress(f"  relay {endpoint}: request ({len(body or b'')} bytes)")
+                    try:
+                        response = urllib.request.urlopen(request, timeout=180)
+                    except urllib.error.HTTPError as exc:
+                        log_progress(f"  relay {endpoint}: HTTP {exc.code} after {time.perf_counter() - started:.1f}s")
+                        payload = exc.read()
+                        detail = payload.decode("utf-8", errors="replace")
+                        if is_key_unusable(RuntimeError(detail)):
+                            with relay._lock:
+                                if relay.pool.index == key_index:
+                                    next_key = relay.pool.advance_exhausted()
+                                else:
+                                    next_key = relay.pool.current()
+                            if next_key is not None:
+                                log_progress(f"  API key {key_index + 1} unusable; switching to key {next_key[0] + 1}/{len(relay.pool.keys)}")
+                                continue
+                        if exc.code == 429 and not rate_waited and not is_key_unusable(RuntimeError(detail)):
+                            try:
+                                delay = float(exc.headers.get("Retry-After", "10"))
+                            except (TypeError, ValueError):
+                                delay = 10
+                            delay = max(1.0, min(delay, 60.0))
+                            log_progress(f"  temporary API rate limit; waiting {delay:g}s before retry")
+                            time.sleep(delay)
+                            rate_waited = True
+                            continue
+                        self.send_response(exc.code)
+                        self.send_header("Content-Type", exc.headers.get("Content-Type", "application/json"))
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        return
+                    except Exception:
+                        self.send_error(502, "upstream connection failed")
+                        return
+                    with response:
+                        log_progress(f"  relay {endpoint}: HTTP {response.status} after {time.perf_counter() - started:.1f}s")
+                        self.send_response(response.status)
+                        self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        while chunk := response.read(65536):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        self.close_connection = True
+                    return
+                self.send_error(502, "all upstream attempts failed")
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.base_url = f"http://127.0.0.1:{self._server.server_port}/{self._token}/v1"
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+
+def validate_backend_sdks(sdks: tuple[str, ...]) -> None:
+    if not sdks:
+        raise ValueError("BENCHMARK_SDKS must select at least one SDK")
+
+
 def settings() -> tuple[str, str, str]:
+    if os.getenv("SDK_AGENT_BACKEND", "local").lower() == "iteracompute":
+        return (
+            "https://api.iteracompute.com/v1",
+            ApiKeyPool.from_environment().current()[1],
+            "qwen/qwen3.8-27b",
+        )
     # Loopback is correct when the benchmark and llama-server run on the same HPC node.
     base_url = (
         os.getenv("QWEN_BASE_URL")
@@ -488,11 +713,11 @@ async def wait_until_idle(base_url: str, api_key: str, limit: float = IDLE_WAIT_
     waited = False
     while (busy := _server_busy(base_url, api_key)) and time.monotonic() < deadline:
         if not waited:
-            print("  llama-server still busy with an earlier request; waiting for it to finish ...")
+            log_progress("  llama-server still busy with an earlier request; waiting for it to finish ...")
             waited = True
         await asyncio.sleep(1)
     if busy:
-        print(f"  llama-server still busy after {limit:g}s; continuing anyway")
+        log_progress(f"  llama-server still busy after {limit:g}s; continuing anyway")
 
 
 def sdk_preflight(sdks: tuple[str, ...]) -> None:
@@ -558,9 +783,10 @@ def build_codex_config(base_url: str) -> dict[str, Any]:
     limits let the app-server compact a long ReAct transcript before the next
     request is sent to llama.cpp.
     """
+    remote = os.getenv("SDK_AGENT_BACKEND", "local").lower() == "iteracompute"
     return {
-        "model_context_window": CODEX_CONTEXT_WINDOW,
-        "model_auto_compact_token_limit": CODEX_AUTO_COMPACT_TOKEN_LIMIT,
+        "model_context_window": CODEX_REMOTE_CONTEXT_WINDOW if remote else CODEX_CONTEXT_WINDOW,
+        "model_auto_compact_token_limit": 100000 if remote else CODEX_AUTO_COMPACT_TOKEN_LIMIT,
         "model_providers": {
             "local_qwen_benchmark": {
                 "name": "Local Qwen via llama.cpp",
@@ -584,38 +810,56 @@ def build_codex_config(base_url: str) -> dict[str, Any]:
         },
         "features": {"shell_tool": False, "multi_agent": False},
         "web_search": "disabled",
+        "project_doc_max_bytes": 0,
+        "skills": {"include_instructions": False, "bundled": {"enabled": False}},
         "history": {"persistence": "none"},
-        "model_reasoning_effort": "minimal",
+        "model_reasoning_effort": "none" if remote else "minimal",
         "model_verbosity": "low",
         "tool_output_token_limit": TOOL_OUTPUT_TOKEN_LIMIT,
     }
 
 
-async def run_codex(prompt: str, timeout_seconds: float = ITEM_TIMEOUT_SECONDS) -> tuple[str, Any]:
+async def run_codex(
+    prompt: str, timeout_seconds: float = ITEM_TIMEOUT_SECONDS,
+    base_url_override: str | None = None,
+) -> tuple[str, Any]:
     try:
-        from openai_codex import ApprovalMode, AsyncCodex, Sandbox
+        from openai_codex import ApprovalMode, AsyncCodex, CodexConfig, Sandbox
     except ImportError as exc:
         raise RuntimeError("Codex SDK is missing: python -m pip install openai-codex mcp") from exc
 
     base_url, api_key, model = settings()
-    os.environ["CODEX_LOCAL_API_KEY"] = api_key
-    config = build_codex_config(base_url)
+    config = build_codex_config(base_url_override or base_url)
     # The Python SDK exposes deny_all/auto_review (not the CLI spelling
     # "never").  These benchmark tools are read-only, so deny all approval
     # requests and let only the explicitly configured MCP tools run.
     approval = ApprovalMode.deny_all
-    async with AsyncCodex() as codex:
-        thread = await codex.thread_start(
-            approval_mode=approval,
-            base_instructions=SYSTEM_PROMPT,
-            config=config,
-            cwd=str(ROOT),
-            ephemeral=True,
-            model=model,
-            model_provider="local_qwen_benchmark",
-            sandbox=Sandbox.read_only,
+    # A neutral empty cwd prevents Codex from loading repo-specific instructions,
+    # tool catalogs, and project files into every WearableQA request.
+    with tempfile.TemporaryDirectory(prefix="wearable_codex_") as isolated_root:
+        isolated_cwd = Path(isolated_root) / "cwd"
+        isolated_home = Path(isolated_root) / "codex_home"
+        isolated_cwd.mkdir()
+        isolated_home.mkdir()
+        sdk_config = CodexConfig(
+            cwd=str(isolated_cwd),
+            env={
+                "CODEX_HOME": str(isolated_home),
+                "CODEX_LOCAL_API_KEY": "relay" if base_url_override else api_key,
+            },
         )
-        result = await _run_codex_turn(thread, prompt, Sandbox.read_only, timeout_seconds=timeout_seconds)
+        async with AsyncCodex(sdk_config) as codex:
+            thread = await codex.thread_start(
+                approval_mode=approval,
+                base_instructions=SYSTEM_PROMPT,
+                config=config,
+                cwd=str(isolated_cwd),
+                ephemeral=True,
+                model=model,
+                model_provider="local_qwen_benchmark",
+                sandbox=Sandbox.read_only,
+            )
+            result = await _run_codex_turn(thread, prompt, Sandbox.read_only, timeout_seconds=timeout_seconds)
     if getattr(result, "error", None):
         raise RuntimeError(str(result.error))
     text = getattr(result, "final_response", None)
@@ -624,18 +868,22 @@ async def run_codex(prompt: str, timeout_seconds: float = ITEM_TIMEOUT_SECONDS) 
     return text, getattr(result, "usage", None)
 
 
-async def run_antigravity(prompt: str, toolbox: WearableToolbox) -> tuple[str, Any]:
+async def run_antigravity(
+    prompt: str, toolbox: WearableToolbox, api_key: str | None = None,
+    base_url_override: str | None = None,
+) -> tuple[str, Any]:
     try:
         from google.antigravity import Agent, CapabilitiesConfig, LocalOpenAIAgentConfig
     except ImportError as exc:
         raise RuntimeError("Antigravity SDK is missing: python -m pip install google-antigravity") from exc
 
-    base_url, api_key, model = settings()
+    base_url, configured_key, model = settings()
+    api_key = api_key or configured_key
     # LocalOpenAIAgentConfig follows OpenAI-compatible environment conventions.
-    os.environ.setdefault("OPENAI_API_KEY", api_key)
+    os.environ["OPENAI_API_KEY"] = "relay" if base_url_override else api_key
     config = LocalOpenAIAgentConfig(
         model=model,
-        base_url=base_url,
+        base_url=base_url_override or base_url,
         system_instructions=SYSTEM_PROMPT,
         tools=toolbox.callables(),
         capabilities=CapabilitiesConfig(enabled_tools=[]),
@@ -708,31 +956,46 @@ def write_summary() -> None:
 
 
 async def benchmark() -> None:
-    global SDKS, LIMIT
+    global SDKS, LIMIT, OUTPUT_FILE, SUMMARY_FILE
     load_env()
-    requested = tuple(x.strip() for x in os.getenv("BENCHMARK_SDKS", ",".join(SDKS)).split(",") if x.strip())
+    remote = os.getenv("SDK_AGENT_BACKEND", "local").lower() == "iteracompute"
+    default_sdks = ",".join(("codex_sdk", "antigravity_sdk"))
+    requested = tuple(x.strip() for x in os.getenv("BENCHMARK_SDKS", default_sdks).split(",") if x.strip())
     unknown = set(requested) - set(SDKS)
     if unknown:
         raise ValueError(f"unknown BENCHMARK_SDKS values: {sorted(unknown)}")
+    validate_backend_sdks(requested)
     SDKS = requested
+    if remote:
+        OUTPUT_FILE, SUMMARY_FILE = REMOTE_OUTPUT_FILE, REMOTE_SUMMARY_FILE
     raw_limit = os.getenv("BENCHMARK_LIMIT", "").strip()
     LIMIT = int(raw_limit) if raw_limit else None
     timeout = float(os.getenv("BENCHMARK_TIMEOUT_SECONDS", "").strip() or ITEM_TIMEOUT_SECONDS)
+    key_pool = ApiKeyPool.from_environment()
     base_url, api_key, model = settings()
-    configure_no_proxy(base_url)
-    model = endpoint_preflight(base_url, api_key, model)
+    if not remote:
+        configure_no_proxy(base_url)
+    # The hosted /models catalog is not required to run inference and may time
+    # out independently; the first real request validates the model and key.
+    if not remote:
+        model = endpoint_preflight(base_url, api_key, model)
     os.environ["QWEN_MODEL"] = model
     sdk_preflight(SDKS)
     rows = load_rows()
     done = completed_keys(OUTPUT_FILE)
     total = len(rows) * len(SDKS)
     position = 0
-    print(f"Dataset: {QUESTIONS_FILE} ({len(rows)} questions)")
-    print(f"Runner: {RUNNER_VERSION}")
-    print(f"Model: {model} at {base_url}")
-    print(f"SDKs: {', '.join(SDKS)} | output: {OUTPUT_FILE} | timeout {timeout:g}s per item", flush=True)
-    if _server_busy(base_url, api_key) is None:
-        print("  note: llama-server does not report /slots, so a timed-out request cannot be waited out")
+    log_progress(f"Log: {LOG_FILE}")
+    log_progress(f"Dataset: {QUESTIONS_FILE} ({len(rows)} questions)")
+    log_progress(f"Runner: {RUNNER_VERSION}")
+    log_progress(f"Model: {model} at {base_url}")
+    log_progress(f"SDKs: {', '.join(SDKS)} | output: {OUTPUT_FILE} | timeout {timeout:g}s per item")
+    relay = AuthenticatedRelay(base_url, key_pool) if remote else None
+    if relay is not None:
+        relay.__enter__()
+    if not remote and _server_busy(base_url, api_key) is None:
+        log_progress("  note: llama-server does not report /slots, so a timed-out request cannot be waited out")
+    stop_for_quota = False
     for row in rows:
         item = public_item(row)
         toolbox = WearableToolbox.from_question(item["question"])
@@ -743,23 +1006,33 @@ async def benchmark() -> None:
             position += 1
             key = (item["id"], sdk)
             if key in done:
-                print(f"[{position}/{total}] {item['id']} {sdk}: skipped")
+                log_progress(f"[{position}/{total}] {item['id']} {sdk}: skipped")
                 continue
             started = time.perf_counter()
             record: dict[str, Any] | None = None
             label = "error"
-            for attempt in range(1, MAX_ITEM_ATTEMPTS + 1):
+            attempt = 0
+            transient_retries = 0
+            while True:
+                attempt += 1
                 # Never submit behind a request abandoned by the previous
                 # timeout, including when retrying the same benchmark item.
-                await wait_until_idle(base_url, api_key)
+                if not remote:
+                    await wait_until_idle(base_url, api_key)
                 try:
                     if sdk == "codex_sdk":
                         # run_codex owns its turn timeout so it can interrupt the
                         # underlying Codex/app-server request before returning.
-                        response, usage = await run_codex(prompt, timeout)
+                        if remote:
+                            response, usage = await run_codex(prompt, timeout, relay.base_url)
+                        else:
+                            response, usage = await run_codex(prompt, timeout)
                     else:
                         response, usage = await asyncio.wait_for(
-                            run_antigravity(prompt, toolbox), timeout=timeout
+                            run_antigravity(
+                                prompt, toolbox, key_pool.current()[1],
+                                relay.base_url if relay is not None else None,
+                            ), timeout=timeout
                         )
                     record = make_result(row, sdk, response, time.perf_counter() - started, usage)
                     record["attempts"] = attempt
@@ -767,14 +1040,21 @@ async def benchmark() -> None:
                     break
                 except Exception as exc:
                     retryable = is_retryable_error(exc)
-                    if retryable and attempt < MAX_ITEM_ATTEMPTS:
-                        print(
+                    if remote and is_key_unusable(exc):
+                        next_key = key_pool.advance_exhausted()
+                        if next_key is not None:
+                            log_progress(f"  per-key quota exhausted; switching to key {next_key[0] + 1}/{len(key_pool.keys)}")
+                            continue
+                        stop_for_quota = True
+                    if (retryable and transient_retries + 1 < MAX_ITEM_ATTEMPTS
+                            and not stop_for_quota and not (sdk == "codex_sdk" and is_timeout_error(exc))):
+                        transient_retries += 1
+                        log_progress(
                             f"  {item['id']} {sdk}: transient {type(exc).__name__}; "
-                            f"retrying attempt {attempt + 1}/{MAX_ITEM_ATTEMPTS}",
-                            flush=True,
+                            f"retrying attempt {transient_retries + 1}/{MAX_ITEM_ATTEMPTS}",
                         )
                         if RETRY_BACKOFF_SECONDS > 0:
-                            await asyncio.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                            await asyncio.sleep(RETRY_BACKOFF_SECONDS * transient_retries)
                         continue
 
                     hint = ""
@@ -787,7 +1067,7 @@ async def benchmark() -> None:
                         "model": model,
                         "category": row.get("category"),
                         "status": "error",
-                        "error": f"{type(exc).__name__}: {exc}{hint}",
+                        "error": safe_error(exc, key_pool.keys) + hint,
                         "error_type": type(exc).__name__,
                         "retryable": retryable,
                         "attempts": attempt,
@@ -799,12 +1079,19 @@ async def benchmark() -> None:
             assert record is not None
             _append(record)
             write_summary()
-            print(f"[{position}/{total}] {item['id']} {sdk}: {label}"
-                  + (f" ({record['error'][:160]})" if record.get("status") == "error" else f" {record['elapsed_seconds']:.0f}s"),
-                  flush=True)
+            log_progress(f"[{position}/{total}] {item['id']} {sdk}: {label}"
+                         + (f" ({record['error'][:160]})" if record.get("status") == "error" else f" {record['elapsed_seconds']:.0f}s"))
+            if stop_for_quota:
+                log_progress("All configured keys report exhausted quota; stopping with completed results preserved.")
+                if relay is not None:
+                    relay.__exit__(None, None, None)
+                return
 
-    print(f"Finished. Results: {OUTPUT_FILE}")
-    print(f"Summary: {SUMMARY_FILE}")
+    if relay is not None:
+        relay.__exit__(None, None, None)
+
+    log_progress(f"Finished. Results: {OUTPUT_FILE}")
+    log_progress(f"Summary: {SUMMARY_FILE}")
 
 
 def run_mcp_server() -> None:
@@ -835,7 +1122,11 @@ def main() -> None:
         return
     if len(sys.argv) != 1:
         raise SystemExit("This runner has no CLI arguments; configure it with .env variables.")
-    asyncio.run(benchmark())
+    try:
+        asyncio.run(benchmark())
+    except Exception as exc:
+        log_progress(f"Fatal: {safe_error(exc, ApiKeyPool.from_environment().keys)}")
+        raise
 
 
 if __name__ == "__main__":

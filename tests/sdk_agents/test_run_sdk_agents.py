@@ -2,10 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 
 from scripts import run_sdk_agents as runner
+
+
+def test_progress_log_appears_in_terminal_and_append_only_file(monkeypatch, tmp_path, capsys):
+    log_file = tmp_path / "sdk_agents.log"
+    monkeypatch.setattr(runner, "LOG_FILE", log_file)
+    runner.log_progress("first item: correct")
+    runner.log_progress("second item: wrong")
+    terminal = capsys.readouterr().out
+    saved = log_file.read_text(encoding="utf-8")
+    assert "first item: correct" in terminal
+    assert "second item: wrong" in terminal
+    assert saved.count("first item: correct") == 1
+    assert saved.count("second item: wrong") == 1
+    assert all(re.match(r"^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", line)
+               for line in saved.splitlines())
 
 
 SAMPLE = """=== USER PROFILE ===
@@ -145,7 +161,7 @@ def test_default_configuration_targets_full_wearableqa_benchmark():
     assert runner.MAX_TOOL_CALLS == 2
     assert runner.MAX_ITEM_ATTEMPTS == 2
     assert runner.BENCHMARK_PROTOCOL == "neutral_tools_v2"
-    assert runner.RUNNER_VERSION == "sdk-resilient-context-v3"
+    assert runner.RUNNER_VERSION == "sdk-key-failover-v4"
     assert runner.OUTPUT_FILE.name == "sdk_agents_neutral_comparison.jsonl"
 
 
@@ -265,8 +281,8 @@ async def test_timeouts_are_skipped_without_stopping_the_run(monkeypatch, tmp_pa
     await runner.benchmark()
     records = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(records) == 5 and all(record["status"] == "error" for record in records)
-    assert calls == 10
-    assert all(record["attempts"] == 2 and record["retryable"] is True for record in records)
+    assert calls == 5
+    assert all(record["attempts"] == 1 and record["retryable"] is True for record in records)
 
 
 def test_wrapped_sdk_timeout_is_classified_as_retryable():
@@ -290,6 +306,78 @@ def test_codex_config_uses_real_llama_context_and_compacts_before_the_limit():
     assert config["model_auto_compact_token_limit"] == 20000
     assert config["model_auto_compact_token_limit"] < config["model_context_window"]
     assert config["model_providers"]["local_qwen_benchmark"]["base_url"].endswith("/v1")
+
+
+def test_iteracompute_settings_and_key_pool(monkeypatch):
+    monkeypatch.setenv("SDK_AGENT_BACKEND", "iteracompute")
+    monkeypatch.setenv("SDK_AGENT_API_KEYS", "first-key, second-key, first-key")
+    assert runner.settings() == (
+        "https://api.iteracompute.com/v1", "first-key", "qwen/qwen3.8-27b"
+    )
+    pool = runner.ApiKeyPool.from_environment()
+    assert pool.current() == (0, "first-key")
+    assert pool.advance_exhausted() == (1, "second-key")
+    assert pool.advance_exhausted() is None
+
+
+def test_quota_classification_does_not_rotate_for_temporary_rate_limit():
+    assert runner.is_key_exhausted(RuntimeError("monthly token quota exhausted"))
+    assert not runner.is_key_exhausted(RuntimeError("429 rate limit; retry after 60 seconds"))
+    assert runner.is_temporary_rate_limit(RuntimeError("429 rate limit; retry after 60 seconds"))
+
+
+def test_error_message_redacts_all_configured_keys():
+    message = runner.safe_error(RuntimeError("Authorization: Bearer first-key; then second-key"),
+                                ["first-key", "second-key"])
+    assert "first-key" not in message and "second-key" not in message
+    assert message.count("[REDACTED]") == 2
+
+
+def test_remote_backend_supports_both_sdk_protocols(monkeypatch):
+    monkeypatch.setenv("SDK_AGENT_BACKEND", "iteracompute")
+    runner.validate_backend_sdks(("codex_sdk",))
+    runner.validate_backend_sdks(("antigravity_sdk",))
+    config = runner.build_codex_config("http://127.0.0.1:12345/v1")
+    assert config["model_context_window"] == 131072
+    assert config["model_reasoning_effort"] == "none"
+
+
+def test_authenticated_relay_supplies_key_and_rotates_on_invalid_key(monkeypatch):
+    import io
+    import urllib.request
+    import urllib.error
+
+    seen = []
+
+    class FakeResponse(io.BytesIO):
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def upstream(request, timeout):
+        key = request.headers["Authorization"]
+        seen.append(key)
+        assert json.loads(request.data)["reasoning_effort"] == "none"
+        if key == "Bearer first-key":
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {},
+                                         io.BytesIO(b'{"error":{"code":"invalid_api_key"}}'))
+        return FakeResponse(b'{"ok":true}')
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", upstream)
+    pool = runner.ApiKeyPool(["first-key", "second-key"])
+    with runner.AuthenticatedRelay("https://api.example.test/v1", pool) as relay:
+        request = urllib.request.Request(relay.base_url + "/chat/completions", data=b"{}",
+                                         headers={"Content-Type": "application/json"})
+        # Use an opener so this local request bypasses the patched upstream function.
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request) as response:
+            assert json.load(response) == {"ok": True}
+    assert seen == ["Bearer first-key", "Bearer second-key"]
+    assert pool.current()[0] == 1
 
 
 async def test_transient_failure_retries_same_question_then_records_success(monkeypatch, tmp_path):
@@ -319,7 +407,7 @@ async def test_transient_failure_retries_same_question_then_records_success(monk
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise RuntimeError("InternalRpcError: request timeout")
+            raise RuntimeError("InternalRpcError: connection reset")
         return "ANSWER: A", {"total_tokens": 12}
 
     monkeypatch.setattr(runner, "run_codex", flaky)
