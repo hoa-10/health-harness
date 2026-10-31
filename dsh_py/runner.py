@@ -129,8 +129,10 @@ async def run_task(
         event_sink=lambda event: session.append("llm/attempt", event),
     )
 
-    def role_llm(role: str):
-        return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role))
+    def role_llm(role: str, thinking: bool = False):
+        # Only the planner and the final writer think: they make the decisions; tool-calling steps and
+        # direct answers run without hidden reasoning, which costs most of a thinking model's time.
+        return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role), thinking=thinking)
 
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
@@ -202,9 +204,10 @@ async def run_task(
             level=tier,
             session=session,
             jev_api_key=jev_key,
-            planner_llm=role_llm(tier),
+            planner_llm=role_llm(tier, thinking=True),
             node_llm=role_llm("node"),
-            writer_llm=role_llm(tier),
+            writer_llm=role_llm(tier, thinking=True),
+            verifier_llm=role_llm(tier),
             make_registry=make_registry,
             # Never send more concurrent requests than the backend serves (llama-server -np 1).
             config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),

@@ -43,6 +43,8 @@ class LlmProvider:
     # hidden reasoning (reasoning_content) also counts against max_tokens: this allowance is added on top of
     # every reply cap, so a thinking model is not cut off before it writes the reply
     thinking_tokens: int = 0
+    # request fields that switch thinking off, for the roles that should not think (ResilientLlmClient.for_role)
+    thinking_off_body: dict[str, Any] = field(default_factory=dict)
     extra_headers: dict[str, str] = field(default_factory=dict)
     extra_body: dict[str, Any] = field(default_factory=dict)   # extra request fields for every call
     # further keys for the same endpoint: when a key's quota is spent the next one takes over (ResilientLlmClient)
@@ -89,6 +91,7 @@ def local_qwen(
         # Qwen3 models think before answering unless told not to; the thinking eats the token cap
         # (a 27B served with thinking on hit max_tokens before writing its plan). LOCAL_LLM_THINKING=on keeps it.
         extra_body={} if thinking else {"chat_template_kwargs": {"enable_thinking": False}},
+        thinking_off_body={"chat_template_kwargs": {"enable_thinking": False}},
         thinking_tokens=int(os.environ.get("LOCAL_LLM_THINKING_TOKENS", "4096")) if thinking else 0,
     )
 
@@ -133,6 +136,7 @@ def iteracompute(
         # out of the reply and the conversation, so the visible reply stays the output template.
         # ITERACOMPUTE_THINKING=off restores the verified control that suppresses reasoning completely.
         extra_body={"reasoning_effort": "low" if thinking else "none"},
+        thinking_off_body={"reasoning_effort": "none"},
         thinking_tokens=int(os.environ.get("ITERACOMPUTE_THINKING_TOKENS", "4096")) if thinking else 0,
     )
 
@@ -224,19 +228,20 @@ class ResilientLlmClient:
         self._unavailable_until: dict[int, float] = {}
         self._last_errors: dict[int, Exception] = {}
         self._limits = [asyncio.Semaphore(provider.max_parallel) for provider in self.providers]
-        self._adapters: dict[tuple[int, str], DeepSeekAdapter] = {}
+        self._adapters: dict[tuple[int, str, bool], DeepSeekAdapter] = {}
 
-    def _adapter(self, provider_index: int, key: str) -> DeepSeekAdapter:
-        if (provider_index, key) not in self._adapters:
+    def _adapter(self, provider_index: int, key: str, thinking: bool = True) -> DeepSeekAdapter:
+        if (provider_index, key, thinking) not in self._adapters:
             provider = self.providers[provider_index]
-            self._adapters[(provider_index, key)] = DeepSeekAdapter(
+            body = provider.extra_body if thinking else {**provider.extra_body, **provider.thinking_off_body}
+            self._adapters[(provider_index, key, thinking)] = DeepSeekAdapter(
                 api_key=key,
                 base_url=provider.base_url,
                 timeout=provider.timeout,
                 extra_headers=provider.extra_headers,
-                extra_body=provider.extra_body,
+                extra_body=body,
             )
-        return self._adapters[(provider_index, key)]
+        return self._adapters[(provider_index, key, thinking)]
 
     def _emit(self, event: dict[str, Any]) -> None:
         clean = dict(event)
@@ -249,7 +254,9 @@ class ResilientLlmClient:
         role: str,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        thinking: bool = True,
     ):
+        """`thinking=False` sends the provider's thinking-off fields and no thinking allowance."""
         if role not in ROLES:
             raise ValueError(f"unknown LLM role {role!r}")
         if max_tokens is not None and max_tokens <= 0:
@@ -283,7 +290,7 @@ class ResilientLlmClient:
                     (limit for limit in (provider.max_tokens, max_tokens) if limit is not None),
                     default=None,
                 )
-                if reply_limit is not None and provider.thinking_tokens:
+                if reply_limit is not None and provider.thinking_tokens and thinking:
                     reply_limit += provider.thinking_tokens
                 provider_failed = False
                 for model_index, selected_model in enumerate(models):
@@ -298,7 +305,7 @@ class ResilientLlmClient:
                         started = time.perf_counter()
                         try:
                             async with limit:
-                                response = await self._adapter(provider_index, key).complete(LlmRequest(
+                                response = await self._adapter(provider_index, key, thinking).complete(LlmRequest(
                                     model=selected_model,
                                     messages=messages,
                                     tools=tools,
