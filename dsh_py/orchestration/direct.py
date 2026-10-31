@@ -55,7 +55,9 @@ async def run_direct(
                 node_id=node.id,
                 session=session,
             )
-        node.tools = ha.tools_called(result.session.events if result.session else [])
+        events = result.session.events if result.session else []
+        node.tools = ha.tools_called(events)
+        node.trace = ha.trace_of(events)
         if result.stop_reason != "completed":
             detail = result.output.strip()[:300]
             raise RuntimeError(

@@ -88,6 +88,7 @@ class NodeState:
     conclusion: str = ""                     # its CONCLUSION / EVIDENCE (or whole reply when it gave none)
     missing: list[str] = field(default_factory=list)    # what it said it could not deliver
     tools: list[str] = field(default_factory=list)      # tools it called, in order
+    trace: list[dict[str, Any]] = field(default_factory=list)  # tool calls, results and replies (agents.trace_of)
     artifacts: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)   # why it failed
     dashboard: dict[str, Any] | None = None             # dashboard_agent nodes only

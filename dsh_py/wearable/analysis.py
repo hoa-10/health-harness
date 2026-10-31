@@ -52,8 +52,7 @@ def history_summary(b: WearableBundle, m: str) -> dict[str, Any]:
         return {"metric": m, "n": 0, "note": "no history before the window"}
     xs = [v for _, v in h]
     return {"metric": m, "unit": _unit(m), "n": len(xs), "first": str(h[0][0]), "last": str(h[-1][0]),
-            "mean": _r(statistics.fmean(xs)), "median": _r(stats.median(xs)), "nmad": _r(stats.nmad(xs)),
-            "usual_range_p10_p90": [_r(stats.quantile(xs, 0.1)), _r(stats.quantile(xs, 0.9))]}
+            "mean": _r(statistics.fmean(xs)), "median": _r(stats.median(xs)), "nmad": _r(stats.nmad(xs))}
 
 
 def get_history(b: WearableBundle, m: str, last_days: int = 0) -> dict[str, Any]:

@@ -171,6 +171,32 @@ def tools_called(events: Collection[Any]) -> list[str]:
     return [e.name for e in events if e.type == "tool/call"]
 
 
+def _text_of(message: dict[str, Any] | None) -> str:
+    content = (message or {}).get("content")
+    if isinstance(content, str):
+        return content
+    return "\n".join(str(b.get("text", "")) for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def trace_of(events: Collection[Any], limit: int = 1500) -> list[dict[str, Any]]:
+    """A compact, ordered record of one agent run for later analysis: each tool call with its arguments, what
+    the tool returned (or its error), what the model said, and why the loop ended."""
+    out: list[dict[str, Any]] = []
+    for e in events:
+        if e.type == "tool/call":
+            out.append({"call": e.name, "args": e.arguments[:limit]})
+        elif e.type == "tool/result":
+            item: dict[str, Any] = {"result": _text_of(e.message)[:limit]}
+            if e.error:
+                item["error"] = str(e.error)[:limit]
+            out.append(item)
+        elif e.type == "assistant/message" and (said := _text_of(getattr(e, "message", None)).strip()):
+            out.append({"say": said[:limit]})
+        elif e.type == "turn/end":
+            out.append({"end": getattr(e.reason, "kind", str(e.reason))})
+    return out
+
+
 def last_json_object(text: str, required_key: str) -> dict[str, Any]:
     """The last bare or fenced JSON object in `text` that has `required_key`."""
     decoder = json.JSONDecoder()

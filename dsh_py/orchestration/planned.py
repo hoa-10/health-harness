@@ -485,6 +485,7 @@ async def run_planned(
             events = res.session.events if res.session else []
             rows, text = ha.tool_facts(events)
             ns.tools += ha.tools_called(events)
+            ns.trace += ha.trace_of(events)
             tool_rows[node.id] = rows
             tool_texts.setdefault(node.id, []).append(text)
             if res.stop_reason != "completed":

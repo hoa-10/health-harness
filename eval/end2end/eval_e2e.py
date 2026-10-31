@@ -194,8 +194,21 @@ def load_routes(path: Path) -> dict[str, str]:
         return {r["id"]: r["final_tier"] for r in csv.DictReader(f) if not r.get("error") and r.get("final_tier")}
 
 
+def write_trace(traces_dir: Path, row: dict, state, pipeline: list[dict]) -> Path:
+    """One question's full record for later analysis: every agent's tool calls, results, replies and why it
+    stopped, the pipeline steps, the choice and the truth. Kept beside the results, out of the results file."""
+    traces_dir.mkdir(parents=True, exist_ok=True)
+    path = traces_dir / f"{row['id']}.json"
+    path.write_text(json.dumps({
+        "id": row["id"], "choice": state.choice, "truth": row.get("answer"), "pipeline": pipeline,
+        "nodes": [{"id": n.id, "agent": n.agent, "question": n.question, "conclusion": n.conclusion,
+                   "trace": n.trace} for n in state.nodes.values()],
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
+
+
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
-                      inner_parallel: int = 1, protocol: str = "legacy") -> dict:
+                      inner_parallel: int = 1, protocol: str = "legacy", traces_dir: Path | None = None) -> dict:
     t = time.time()
     # Routing is always Jev -> Laya. `offline` disables literature retrieval,
     # never delegates tier selection to the executor model.
@@ -204,6 +217,9 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
                          use_jev=True, tier=row.get("tier"),
                          config=config)
     s = res.state
+    if traces_dir is not None:
+        write_trace(traces_dir, row, s, [{"stage": e.stage, **e.data} for e in res.session.events
+                                         if e.type == "pipeline/step"])
     attempts, actual_backend = backend_trace(res.session)
     failure_details = [s.failure or ""]
     failure_details.extend(problem for node in s.nodes.values() for problem in node.problems)
@@ -509,12 +525,14 @@ async def main() -> None:
             sys.exit(f"model server is not reachable at {provider.base_url} - start it first")
         WORK.mkdir(parents=True, exist_ok=True)
         infra_in_a_row = 0
+        traces_dir = results_path.with_name(results_path.stem + "_traces")
 
         async def handle(job: tuple[dict, str]) -> tuple[dict, str, dict]:
             row, mode = job
             try:
                 workspace = question_workspace(WORK, row["id"], mode)
-                res = await (run_harness(row, provider, args.offline, workspace, args.inner_parallel, args.protocol)
+                res = await (run_harness(row, provider, args.offline, workspace, args.inner_parallel, args.protocol,
+                                         traces_dir)
                              if mode == "harness"
                              else run_direct(row, provider))
             except InfraError as e:

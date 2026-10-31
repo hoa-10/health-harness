@@ -201,7 +201,7 @@ def create_wearable_tools(
         "get_window": ("Daily values of one metric over the most recent 28-day window (null = not recorded). "
                        "Use when individual days or the shape inside that fixed window matter.",
                        MetricArg, lambda a: an.get_window(data(), metric(a.metric))),
-        "get_history": ("Summary of a metric's history before the window (median, nMAD, usual p10-p90 range), "
+        "get_history": ("Summary of a metric's history before the window (n, mean, median, nMAD), "
                         "optionally with its last N days. Use when comparing the current window with the user's "
                         "personal baseline.",
                         HistoryArgs, lambda a: an.get_history(data(), metric(a.metric), a.last_days)),
@@ -313,7 +313,7 @@ def create_wearable_tools(
         "make_chart": ("Draw an SVG line chart of 1-4 metrics over the window into your work directory. Use when a "
                        "visual artifact is requested or materially clarifies several daily series.",
                        ChartArgs, make_chart),
-        "get_baselines": ("History baselines (median, nMAD, usual range) for each metric. Use when several metrics' "
+        "get_baselines": ("History baselines (n, mean, median, nMAD) for each metric. Use when several metrics' "
                           "personal historical baselines are needed together.",
                           MetricsArg, lambda a: an.get_baselines(data(), many(a.metrics))),
         "run_python": ("Run Python code in your sandboxed work directory against data.json. Use when multi-step "
