@@ -696,3 +696,63 @@ async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, 
     assert call["call"] == "summarize" and '"rhr"' in call["args"]
     assert any("result" in t and '"mean"' in t["result"] for t in trace)
     assert any(t.get("end") == "completed" for t in trace) and any("say" in t for t in trace)
+
+
+async def test_run_python_really_executes_on_the_users_data(tmp_path, monkeypatch):
+    """Without this, 'python' could resolve to nothing (or the Windows Store alias) and every computation failed."""
+    monkeypatch.delenv("DSH_PYTHON_DIR", raising=False)
+    calls = []
+    code = "import json; d = json.load(open('data.json')); print(round(sum(d['rhr'].values()) / len(d['rhr']), 1))"
+
+    async def fake_complete(self, req: LlmRequest):
+        calls.append(req)
+        if len(calls) == 1:
+            return LlmResponse(message={"role": "assistant", "content": [
+                {"type": "tool-call", "id": "c1", "name": "run_python", "arguments": json.dumps({"code": code})}]})
+        return _text("Answer: A\nMean RHR 60 bpm.")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
+    output = next(t["result"] for t in result.state.nodes["direct"].trace if "result" in t)
+    assert '"exit_code": 0' in output and "60.0" in output
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limited_key_rests_while_the_next_key_serves(monkeypatch):
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "TRANSIENT_RETRY_DELAY", 0)
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"),
+                           extra_api_keys=("k2",))
+    used = []
+
+    async def complete(self, request):
+        used.append(self.api_key)
+        if self.api_key == "k1":
+            raise LlmRequestError('HTTP 429: {"error":{"message":"Your free model account token rate limit is '
+                                  'exceeded; retry shortly.","code":"free_model_tpm_limit"}}')
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    client = ResilientLlmClient([provider])
+    await client.for_role("easy")([], [], None)
+    await ResilientLlmClient([provider]).for_role("easy")([], [], None)   # k1 still resting: k2 serves directly
+    assert used == ["k1", "k2", "k2"] and providers._SPENT_KEYS == set()
+
+
+@pytest.mark.asyncio
+async def test_when_every_key_rests_the_call_waits_for_the_first_to_return(monkeypatch):
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "KEY_REST_SECONDS", 0.05)
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k1", models=dict.fromkeys(ROLES, "m"))
+    used = []
+
+    async def complete(self, request):
+        used.append(self.api_key)
+        if len(used) == 1:
+            raise LlmRequestError("HTTP 429: rate limit exceeded; retry shortly")
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    reply = await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+    assert reply.message["content"][0]["text"] == "ok" and used == ["k1", "k1"]
