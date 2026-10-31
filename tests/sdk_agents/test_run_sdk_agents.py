@@ -453,3 +453,38 @@ async def test_nonretryable_item_errors_never_stop_remaining_questions(monkeypat
     assert calls == 5
     assert len(records) == 5
     assert all(record["status"] == "error" and record["attempts"] == 1 for record in records)
+
+
+def test_codex_approves_the_read_only_wearable_tools_without_asking():
+    """Codex runs with approvals denied (no human); MCP tools need approval by default, so without an explicit
+    'approve' every wearable tool call was rejected and the model answered blind."""
+    config = runner.build_codex_config("http://127.0.0.1:8080/v1")
+    assert config["mcp_servers"]["wearable"]["default_tools_approval_mode"] == "approve"
+
+
+def test_each_item_gets_its_own_context_file_for_the_mcp_server(tmp_path, monkeypatch):
+    """On Windows a context file still open by the previous item's MCP server cannot be replaced (WinError 32)."""
+    monkeypatch.setattr(runner, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(runner, "CONTEXT_FILE", tmp_path / "ctx.json")
+    first = runner._write_context({"id": "q1", "question": "one"})
+    first_handle = open(first, encoding="utf-8")       # still read by the previous item's server
+    try:
+        second = runner._write_context({"id": "q2", "question": "two"})
+    finally:
+        first_handle.close()
+    assert first != second and json.loads(second.read_text(encoding="utf-8"))["id"] == "q2"
+    env = runner.build_codex_config("http://127.0.0.1:8080/v1")["mcp_servers"]["wearable"]["env"]
+    assert env["WEARABLE_CONTEXT_FILE"] == str(second)
+
+
+@pytest.mark.parametrize("message", [
+    "RuntimeError: unexpected status 502 Bad Gateway: <!DOCTYPE HTML>",
+    "unexpected status 503 Service Unavailable",
+    "unexpected status 504 Gateway Timeout",
+])
+def test_gateway_errors_are_retried(message):
+    assert runner.is_retryable_error(RuntimeError(message))
+
+
+def test_items_get_more_than_one_retry_for_transient_errors():
+    assert runner.MAX_ITEM_ATTEMPTS >= 3
