@@ -191,19 +191,6 @@ def data_coverage(b: WearableBundle, metrics: Sequence[str]) -> dict[str, Any]:
     return {"window": [str(b.window_start), str(b.end)], "metrics": out}
 
 
-def get_profile(b: WearableBundle) -> dict[str, Any]:
-    return {"profile": b.profile or None}
-
-
-def get_cohort_reference(b: WearableBundle, metrics: Sequence[str]) -> dict[str, Any]:
-    return {"cohort_reference": {m: b.cohort[m] for m in metrics if m in b.cohort},
-            "not_available_for": [m for m in metrics if m not in b.cohort]}
-
-
-def get_baselines(b: WearableBundle, metrics: Sequence[str]) -> dict[str, Any]:
-    return {"baselines": {m: history_summary(b, m) for m in metrics if b.history(m)}}
-
-
 # --- B. descriptive statistics ----------------------------------------------
 
 def summarize(b: WearableBundle, m: str, scope: str = "window") -> dict[str, Any]:

@@ -51,13 +51,13 @@ EXCLUDED_BENCHMARK_TOOLS = frozenset({
 SUBAGENTS = SubagentRegistry()
 SUBAGENTS.register("activity_agent", AgentSpec(
     "Measures and compares movement and exercise patterns over time and against suitable references.",
-    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["activity"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["activity"], prompt_file=True))
 SUBAGENTS.register("sleep_agent", AgentSpec(
     "Measures and compares sleep patterns, consistency, and change over time.",
-    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["sleep"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["sleep"], prompt_file=True))
 SUBAGENTS.register("cardio_agent", AgentSpec(
     "Measures and compares cardiovascular wearable patterns and their changes over time.",
-    (*_A, *_B, *SEGMENTS, "get_baselines", *COMPUTE), DOMAINS["cardio"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["cardio"], prompt_file=True))
 SUBAGENTS.register("correlation_agent", AgentSpec(
     "Measures relationships, agreement, and timing between recorded wearable signals.",
     (*_A, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS, prompt_file=True))

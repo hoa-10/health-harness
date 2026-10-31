@@ -14,13 +14,12 @@ from dsh_py.wearable import analysis as an
 from dsh_py.wearable.data import METRICS, WearableBundle, resolve_metric
 
 GROUPS: dict[str, tuple[str, ...]] = {
-    "A": ("get_window", "get_history", "query_metric", "data_coverage", "resolve_metric", "get_profile",
-          "get_cohort_reference"),
+    "A": ("get_window", "get_history", "query_metric", "data_coverage"),
     "B": ("summarize", "cohort_position", "baseline_compare", "compare_periods", "compare_ranges", "trend_range"),
     "C": ("excursion_count", "trend_shape", "anomaly_episode", "recovery_time", "change_point"),
     "D": ("lagged_correlation", "rank_pairs", "rank_triplets", "concordance", "proxy_trajectory"),
     "E": ("blood_panel_assess", "phenotype_classify", "fitness_profile", "recommendation_policy"),
-    "F": ("option_screen", "match_label_to_option", "make_chart", "get_baselines", "run_python"),
+    "F": ("option_screen", "match_label_to_option", "make_chart", "run_python"),
     "G": ("correlation_table", "pairwise_correlations"),
 }
 WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
@@ -74,10 +73,6 @@ class RangeArgs(MetricArg):
 
 class MetricsArg(BaseModel):
     metrics: list[str] | None = Field(default=None, description="Metrics to include; omit for all permitted metrics.")
-
-
-class NameArg(BaseModel):
-    name: str = Field(description="A metric name to resolve, e.g. 'Active Cal', 'stress', 'sleep_duration'.")
 
 
 class SummarizeArgs(MetricArg):
@@ -214,15 +209,6 @@ def create_wearable_tools(
         "data_coverage": ("Valid days, longest gap, continuity and availability per metric in the window. "
                           "Use when gaps or cross-metric overlap could affect confidence.",
                           MetricsArg, lambda a: an.data_coverage(data(), many(a.metrics))),
-        "resolve_metric": ("Map a metric name (display name, canonical id or synonym) to its canonical id, unit and domain. "
-                           "Use when the requested metric name is ambiguous or non-canonical.",
-                           NameArg, lambda a: {"metric": (m := resolve_metric(a.name)), "unit": METRICS[m].unit,
-                                               "domain": METRICS[m].domain, "permitted": m in allowed}),
-        "get_profile": ("The user's demographics (age, sex, BMI, ethnicity). Use when demographic context is needed "
-                        "for interpretation.", NoArgs, lambda a: an.get_profile(data())),
-        "get_cohort_reference": ("Population percentiles (p10..p90, min, max) for metrics that have them. Use when "
-                                 "raw population cutoffs are needed rather than the user's calculated position.",
-                                 MetricsArg, lambda a: an.get_cohort_reference(data(), many(a.metrics))),
         # B. descriptive statistics
         "summarize": ("Mean, median, min, max, std and n of a metric over the window or the history. Use when one "
                       "overall level or distribution is enough.",
@@ -313,9 +299,6 @@ def create_wearable_tools(
         "make_chart": ("Draw an SVG line chart of 1-4 metrics over the window into your work directory. Use when a "
                        "visual artifact is requested or materially clarifies several daily series.",
                        ChartArgs, make_chart),
-        "get_baselines": ("History baselines (n, mean, median, nMAD) for each metric. Use when several metrics' "
-                          "personal historical baselines are needed together.",
-                          MetricsArg, lambda a: an.get_baselines(data(), many(a.metrics))),
         "run_python": ("Run Python code in your sandboxed work directory against data.json. Use when multi-step "
                        "arithmetic, robust statistics, counts, or transformations over daily values are required and "
                        "a standard read-only tool does not return the result; do not calculate long lists mentally.",
