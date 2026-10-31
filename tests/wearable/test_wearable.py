@@ -292,3 +292,13 @@ def test_data_profile_names_no_tool():
     text = describe_data(b)
     assert "history only" in text or "NOT recorded" in text
     assert not [t for t in WEARABLE_TOOLS if t in text]
+
+
+def test_history_summary_reports_robust_statistics_not_a_percentile_usual_range():
+    """A tool that calls p10-p90 the 'usual range' contradicts the robust-statistics principle every agent gets."""
+    from dsh_py.wearable.tools import WEARABLE_TOOLS
+    b = bundle({"RHR": daily(90, lambda i: 60.0 + i % 7)})
+    out = an.history_summary(b, "rhr")
+    assert "median" in out and "nmad" in out and not any("p10" in k or "usual" in k for k in out)
+    schemas = {d.name: d.to_schema().description for d in create_wearable_tools(b, list(WEARABLE_TOOLS), ["rhr"])}
+    assert "p10" not in schemas["get_history"] and "usual range" not in schemas["get_baselines"]

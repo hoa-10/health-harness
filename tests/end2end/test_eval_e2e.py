@@ -237,3 +237,15 @@ async def test_server_check_uses_a_key_that_is_not_spent(monkeypatch):
 
     monkeypatch.setattr(eval_e2e.httpx, "AsyncClient", Client)
     assert await eval_e2e.server_up(provider) and seen == ["Bearer k2"]
+
+
+def test_each_question_trace_is_written_next_to_the_results(tmp_path):
+    from types import SimpleNamespace
+    from eval.end2end.eval_e2e import write_trace
+    node = SimpleNamespace(id="direct", agent="general_agent", question="q", conclusion="Answer: A",
+                           trace=[{"call": "summarize", "args": "{}"}])
+    state = SimpleNamespace(nodes={"direct": node}, choice="A")
+    path = write_trace(tmp_path / "run_traces", {"id": "q1", "answer": "B"}, state, [{"stage": "direct/started"}])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert path.name == "q1.json" and data["choice"] == "A" and data["truth"] == "B"
+    assert data["nodes"][0]["trace"][0]["call"] == "summarize" and data["pipeline"][0]["stage"] == "direct/started"

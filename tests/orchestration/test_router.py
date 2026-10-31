@@ -676,3 +676,23 @@ async def test_direct_answers_do_not_think(tmp_path, monkeypatch):
     await runner.run_task(_mc_task(), provider=_thinking_provider(), tier="easy", workspace=tmp_path,
                           config=RunConfig(output_policy=False))
     assert seen and all(effort == "none" and cap == 512 for effort, cap in seen)
+
+
+async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_complete(self, req: LlmRequest):
+        calls.append(req)
+        if len(calls) == 1:
+            return LlmResponse(message={"role": "assistant", "content": [
+                {"type": "tool-call", "id": "c1", "name": "summarize", "arguments": json.dumps({"metric": "rhr"})}]})
+        return _text("Answer: A\nMean RHR 60 bpm.")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+                                   config=RunConfig(output_policy=False))
+    trace = result.state.nodes["direct"].trace
+    call = next(t for t in trace if "call" in t)
+    assert call["call"] == "summarize" and '"rhr"' in call["args"]
+    assert any("result" in t and '"mean"' in t["result"] for t in trace)
+    assert any(t.get("end") == "completed" for t in trace) and any("say" in t for t in trace)
