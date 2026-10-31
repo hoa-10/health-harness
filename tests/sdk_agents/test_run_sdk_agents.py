@@ -159,7 +159,7 @@ def test_default_configuration_targets_full_wearableqa_benchmark():
     assert runner.ITEM_TIMEOUT_SECONDS == 180
     assert runner.MCP_TOOL_TIMEOUT_SECONDS == 30
     assert runner.MAX_TOOL_CALLS == 2
-    assert runner.MAX_ITEM_ATTEMPTS == 2
+    assert runner.MAX_ITEM_ATTEMPTS == 3
     assert runner.BENCHMARK_PROTOCOL == "neutral_tools_v2"
     assert runner.RUNNER_VERSION == "sdk-key-failover-v4"
     assert runner.OUTPUT_FILE.name == "sdk_agents_neutral_comparison.jsonl"

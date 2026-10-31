@@ -16,7 +16,7 @@ Set ``SDK_AGENT_BACKEND=iteracompute`` for hosted Qwen and provide comma-separat
 ``SDK_AGENT_API_KEYS`` in the ignored .env. Results go to separate
 sdk_agents_itera_* files. Both SDKs use a short-lived loopback relay that adds
 authentication and rotates only keys explicitly rejected or exhausted upstream.
-Each transient item failure is retried once. Before every attempt the runner waits until llama-server's
+Each transient item failure is retried twice, with a growing pause. Before every attempt the runner waits until llama-server's
 ``/slots`` shows no request still running, so one timed-out item cannot make the next ones queue and time out.
 The default run uses both SDKs, every row, one request at a time, and resumes
 successful rows already present in the JSONL output.
@@ -44,6 +44,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 from pathlib import Path
@@ -82,7 +83,7 @@ CODEX_REMOTE_CONTEXT_WINDOW = 131072
 # request exceed n_ctx.
 CODEX_AUTO_COMPACT_TOKEN_LIMIT = 20000
 MAX_TOOL_CALLS = 2
-MAX_ITEM_ATTEMPTS = 2                # initial attempt plus one transient retry
+MAX_ITEM_ATTEMPTS = 3                # initial attempt plus two transient retries (backoff grows)
 RETRY_BACKOFF_SECONDS = 2.0
 TOOL_OUTPUT_TOKEN_LIMIT = 2000
 
@@ -414,6 +415,8 @@ _RETRYABLE_ERROR_MARKERS = (
     "http 502",
     "http 503",
     "http 504",
+    "bad gateway",            # "unexpected status 502 Bad Gateway" from the hosted endpoint
+    "gateway timeout",
     "exceed_context_size_error",
     "exceeds the available context size",
 )
@@ -738,11 +741,26 @@ def sdk_preflight(sdks: tuple[str, ...]) -> None:
         raise RuntimeError("missing SDK packages: " + ", ".join(missing))
 
 
-def _write_context(item: dict[str, Any]) -> None:
+_current_context_file: Path | None = None
+
+
+def _write_context(item: dict[str, Any]) -> Path:
+    """Write the item for the MCP server into a file of its own.
+
+    On Windows a file still open by the previous item's MCP server cannot be replaced (WinError 32), so each
+    item gets a fresh file; the previous one is removed when it is no longer open, and left otherwise.
+    """
+    global _current_context_file
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    temporary = CONTEXT_FILE.with_suffix(".tmp")
-    temporary.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(CONTEXT_FILE)
+    path = CONTEXT_FILE.with_name(f"{CONTEXT_FILE.stem}.{uuid.uuid4().hex[:12]}{CONTEXT_FILE.suffix}")
+    path.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+    previous, _current_context_file = _current_context_file, path
+    if previous is not None:
+        try:
+            previous.unlink()
+        except OSError:
+            pass
+    return path
 
 
 async def _run_codex_turn(
@@ -801,9 +819,12 @@ def build_codex_config(base_url: str) -> dict[str, Any]:
             "wearable": {
                 "command": sys.executable,
                 "args": [str(Path(__file__).resolve()), "--mcp-server"],
-                "env": {"WEARABLE_CONTEXT_FILE": str(CONTEXT_FILE)},
+                "env": {"WEARABLE_CONTEXT_FILE": str(_current_context_file or CONTEXT_FILE)},
                 "required": True,
                 "enabled_tools": ["inspect_data", "analyze_metric", "analyze_relationship"],
+                # Approvals are denied (no human in the loop) and MCP tools ask for approval by default, so
+                # without this every call to these read-only calculations was rejected and Codex answered blind.
+                "default_tools_approval_mode": "approve",
                 "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SECONDS,
                 "tool_timeout_sec": MCP_TOOL_TIMEOUT_SECONDS,
             }
