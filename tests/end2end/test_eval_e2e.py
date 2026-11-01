@@ -16,6 +16,7 @@ from eval.end2end.eval_e2e import (
     run_with_workers,
     temperature_setting,
     validate_parallelism,
+    run_harness,
 )
 from eval.end2end.run_ablation import controlled_environment
 
@@ -71,6 +72,33 @@ def test_pending_jobs_skips_saved_question_mode_pairs():
     assert [(row["id"], mode) for row, mode in pending_jobs(sample, modes, done)] == [
         ("q1", "direct"), ("q2", "harness"), ("q2", "direct"),
     ]
+
+
+def test_lead_resume_does_not_reuse_legacy_jev_answers():
+    sample = [{"id": "q1"}]
+    done = {("q1", "harness"): {"choice": "A", "routing": "jev"}}
+    assert pending_jobs(sample, ["harness"], done, routing="lead") == [(sample[0], "harness")]
+
+
+@pytest.mark.asyncio
+async def test_eval_lead_does_not_pass_saved_tier(monkeypatch, tmp_path):
+    seen = {}
+
+    async def fake_task(question, **kwargs):
+        seen.update(kwargs)
+        state = SimpleNamespace(
+            input=SimpleNamespace(decision={"tier": "lead"}), mode="SELF", mode_reason="focused",
+            assumptions="none", choice=None, answer="Answer: A", withheld="", warnings=[],
+            budget=SimpleNamespace(llm_calls=1, usage={"total_tokens": 12}, cost=0),
+            plan=SimpleNamespace(nodes=[]), nodes={}, failure=None, verifications=[],
+        )
+        return SimpleNamespace(state=state, session=SimpleNamespace(events=[]))
+
+    monkeypatch.setattr("eval.end2end.eval_e2e.run_task", fake_task)
+    record = await run_harness({"id": "q1", "question": "Q", "answer": "A", "tier": "hard"},
+                               SimpleNamespace(name="test"), True, workspace=tmp_path, routing="lead")
+    assert seen["tier"] is None and seen["routing"] == "lead"
+    assert record["mode"] == "SELF" and record["assumptions"] == "none"
 
 
 def test_pending_jobs_can_rerun_only_saved_failures():
