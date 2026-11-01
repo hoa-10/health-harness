@@ -757,3 +757,36 @@ async def test_when_every_key_rests_the_call_waits_for_the_first_to_return(monke
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     reply = await ResilientLlmClient([provider]).for_role("easy")([], [], None)
     assert reply.message["content"][0]["text"] == "ok" and used == ["k1", "k1"]
+
+
+@pytest.mark.parametrize("message", [
+    'HTTP 429: {"error":{"message":"Your free model account monthly token limit is exceeded; it resets next month.","code":"free_model_monthly_limit"}}',
+    "HTTP 403: monthly quota reached for this key",
+    "You have used all tokens for this month",
+])
+def test_any_monthly_limit_spends_the_key(message):
+    from dsh_py.llm.providers import key_spent, rate_limited
+    assert key_spent(LlmRequestError(message)) and not rate_limited(LlmRequestError(message))
+
+
+def test_a_per_minute_limit_is_not_a_monthly_one():
+    from dsh_py.llm.providers import key_spent, rate_limited
+    tpm = LlmRequestError('HTTP 429: {"error":{"message":"Your free model account token rate limit is exceeded; '
+                          'retry shortly.","code":"free_model_tpm_limit"}}')
+    assert rate_limited(tpm) and not key_spent(tpm)
+
+
+@pytest.mark.asyncio
+async def test_switching_keys_is_announced_without_the_key(monkeypatch, capsys):
+    provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="secret-1",
+                           models=dict.fromkeys(ROLES, "m"), extra_api_keys=("secret-2",))
+
+    async def complete(self, request):
+        if self.api_key == "secret-1":
+            raise LlmRequestError("HTTP 429: monthly token limit exceeded")
+        return _text("ok")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    await ResilientLlmClient([provider]).for_role("easy")([], [], None)
+    err = capsys.readouterr().err
+    assert "key 1/2 spent" in err and "switching to key 2/2" in err and "secret" not in err
