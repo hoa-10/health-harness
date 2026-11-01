@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -176,9 +177,11 @@ def rate_limited(exc: Exception) -> bool:
 
 
 def key_spent(exc: Exception) -> bool:
-    """This key cannot serve again (quota spent, unpaid or rejected); a plain rate limit is not."""
+    """This key cannot serve again (quota spent, unpaid or rejected); a plain rate limit is not. Any limit
+    stated per month counts as spent, whatever its wording: it will not lift during a run."""
     message = str(exc).lower()
-    return any(marker in message for marker in _SPENT_MARKERS)
+    monthly = re.search(r"\bmonth(ly)?\b", message) and re.search(r"limit|quota|token", message)
+    return bool(monthly) or any(marker in message for marker in _SPENT_MARKERS)
 
 
 def dropped_connection(exc: Exception) -> bool:
@@ -336,6 +339,12 @@ class ResilientLlmClient:
                             if key_spent(exc):
                                 # this key is done for the whole process; the next configured key takes over
                                 _SPENT_KEYS.add(key)
+                                left = [k for k in provider.api_keys if k not in _SPENT_KEYS]
+                                n = len(provider.api_keys)
+                                print(f"[llm] {provider.name}: key {provider.api_keys.index(key) + 1}/{n} spent "
+                                      f"({str(exc)[:120]}); " + (f"switching to key {provider.api_keys.index(left[0]) + 1}/{n}"
+                                                                if left else "no key left"),
+                                      file=sys.stderr, flush=True)
                                 self._emit({
                                     "role": role, "provider": provider.name, "model": selected_model,
                                     "outcome": "failure", "reason": "key_spent",

@@ -488,3 +488,8 @@ def test_gateway_errors_are_retried(message):
 
 def test_items_get_more_than_one_retry_for_transient_errors():
     assert runner.MAX_ITEM_ATTEMPTS >= 3
+
+
+def test_any_monthly_limit_rotates_the_sdk_key_but_a_per_minute_limit_does_not():
+    assert runner.is_key_exhausted(RuntimeError("Your free model account monthly token limit is exceeded"))
+    assert not runner.is_key_exhausted(RuntimeError("Your free model account token rate limit is exceeded; retry shortly"))

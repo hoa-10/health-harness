@@ -439,6 +439,9 @@ def is_retryable_error(exc: BaseException) -> bool:
 def is_key_exhausted(exc: BaseException) -> bool:
     """Rotate only for explicit per-key quota exhaustion, never a plain 429."""
     detail = str(exc).lower()
+    # any limit stated per month, whatever its wording, will not lift during a run
+    if re.search(r"\bmonth(ly)?\b", detail) and re.search("limit|quota|token", detail):
+        return True
     return any(marker in detail for marker in (
         "monthly token quota", "quota exhausted", "insufficient_quota",
         "quota exceeded", "exceeded monthly quota", "token balance exhausted",
