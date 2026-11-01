@@ -173,6 +173,9 @@ class RunState:
     plan: PlanState = field(default_factory=PlanState)
     nodes: dict[str, NodeState] = field(default_factory=dict)
     answer: str = ""
+    mode: str = ""
+    mode_reason: str = ""
+    assumptions: str = "none"
     choice: str | None = None      # option letter A-J, for multiple-choice inputs
     withheld: str = ""             # the decision's answer when the output judge held it back
     dashboard: dict[str, Any] | None = None

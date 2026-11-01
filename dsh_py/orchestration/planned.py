@@ -48,6 +48,7 @@ BLOCKING_JUDGES = ("safe",)  # still failing after the revision: the answer is w
 class RunConfig:
     """Limits for one run. The budget part applies to every level; the rest to the planned pipeline."""
     max_parallel: int = 4
+    max_tasks: int = 5
     max_node_attempts: int = 2      # first try + 1 retry of an empty or broken reply
     max_llm_calls: int = 80         # across planner, all agents (every step) and the decision
     max_seconds: float = 1800.0      # a thinking model on the hard pipeline needs more than 20 minutes
@@ -68,6 +69,8 @@ class RunConfig:
     })
 
     def __post_init__(self) -> None:
+        if self.max_tasks < 1:
+            raise ValueError("max_tasks must be positive")
         if self.max_verification_rounds < 0:
             raise ValueError("max_verification_rounds must be non-negative")
         unknown = set(self.role_output_tokens) - {"easy", "medium", "hard", "node"}
@@ -135,7 +138,8 @@ def agent_problems(
 def _plan_record(nodes: list[TaskNode]) -> list[dict[str, Any]]:
     """What the state keeps of a plan: who does what, after what."""
     return [{"id": n.id, "agent": n.agent, "depends_on": list(n.depends_on), "question": n.question or n.instructions,
-             **({"rationale": n.rationale, "success_check": n.success_check} if n.rationale else {}),
+             **({"rationale": n.rationale, "purpose": n.purpose, "success_check": n.success_check}
+                if n.rationale else {}),
              **({"evidence_query": n.evidence_query} if n.evidence_query else {})} for n in nodes]
 
 
@@ -323,7 +327,7 @@ OUTPUT_JUDGES = {
 async def run_planned(
     state: RunState,
     *,
-    level: str,                         # "medium" or "hard": the effort level of every agent in the run
+    level: str | None,                  # None for lead routing (no tier prompt)
     session: SessionLog,
     jev_api_key: str | None,
     planner_llm: LlmCallable,
@@ -334,11 +338,12 @@ async def run_planned(
     config: RunConfig | None = None,
     evidence_cache: EvidenceCache | None = None,
     evidence_http: Any = None,          # an httpx.AsyncClient for the evidence sources (tests inject one)
+    prepared_plan: list[TaskNode] | None = None,
 ) -> None:
     """Run the planned pipeline, writing every outcome into `state`. Never raises
     for ordinary failures: they end up in `state.failure`."""
     cfg = config or RunConfig()
-    max_tasks = LEVEL_TASKS[level]
+    max_tasks = cfg.max_tasks if level is None else LEVEL_TASKS[level]
     budget = state.budget
     raw_verifier_llm = verifier_llm or writer_llm
     planner_llm, node_llm, writer_llm, verifier_llm = (
@@ -509,24 +514,29 @@ async def run_planned(
 
     try:
         async with timeout(budget.remaining_seconds()):
-            text = await call_planner(planner_input)
-            try:
-                nodes = validate_plan(text)
+            if prepared_plan is not None:
+                nodes = prepared_plan
                 record_attempt(1, nodes, [])
                 trace("plan/created", attempt=1, plan=plan_to_json(nodes))
-            except PlanError as e:
-                record_attempt(1, None, e.problems)
-                trace("plan/invalid", attempt=1, problems=e.problems)
-                text = await call_planner(planner_input + "\n\n" + hp.REPLAN.substitute(
-                    problems="\n".join(f"- {p}" for p in e.problems)))
+            else:
+                text = await call_planner(planner_input)
                 try:
                     nodes = validate_plan(text)
-                except PlanError as e2:
-                    record_attempt(2, None, e2.problems)
-                    trace("plan/invalid", attempt=2, problems=e2.problems)
-                    raise PipelineFailure(f"planner produced no valid plan: {'; '.join(e2.problems)}") from None
-                record_attempt(2, nodes, [])
-                trace("plan/created", attempt=2, plan=plan_to_json(nodes))
+                    record_attempt(1, nodes, [])
+                    trace("plan/created", attempt=1, plan=plan_to_json(nodes))
+                except PlanError as e:
+                    record_attempt(1, None, e.problems)
+                    trace("plan/invalid", attempt=1, problems=e.problems)
+                    text = await call_planner(planner_input + "\n\n" + hp.REPLAN.substitute(
+                        problems="\n".join(f"- {p}" for p in e.problems)))
+                    try:
+                        nodes = validate_plan(text)
+                    except PlanError as e2:
+                        record_attempt(2, None, e2.problems)
+                        trace("plan/invalid", attempt=2, problems=e2.problems)
+                        raise PipelineFailure(f"planner produced no valid plan: {'; '.join(e2.problems)}") from None
+                    record_attempt(2, nodes, [])
+                    trace("plan/created", attempt=2, plan=plan_to_json(nodes))
             state.plan.nodes = _plan_record(nodes)
             if cfg.reasoning_enabled:
                 trace("reasoning/contract", tasks=[{

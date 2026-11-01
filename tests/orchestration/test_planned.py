@@ -596,7 +596,7 @@ async def test_hard_tier_uses_the_planned_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr(hpipe, "jev_decide", fake_jev())
     result = await runner.run_task("Analyse my health this month", provider=fake_provider(),
-                                   jev_api_key="k", workspace=tmp_path)
+                                   tier="hard", workspace=tmp_path)
     assert result.tier == tier and result.error is None
     assert result.answer == "Resting HR averaged 61.4 bpm." and result.state.ok
     assert result.state.plan.nodes[0]["agent"] == "cardio_agent"
@@ -639,7 +639,7 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr(hpipe, "jev_decide", fake_jev())
-    result = await runner.run_task(wearable, provider=fake_provider(), jev_api_key="k", workspace=tmp_path)
+    result = await runner.run_task(wearable, provider=fake_provider(), tier="hard", workspace=tmp_path)
 
     assert result.state.ok, result.error
     assert tools_seen["steps"] == set(ha.AGENTS["activity_agent"].tools)         # its own tool set

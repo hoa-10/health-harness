@@ -62,8 +62,7 @@ SUBAGENTS.register("correlation_agent", AgentSpec(
     "Measures relationships, agreement, and timing between recorded wearable signals.",
     (*_A, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("clinical_agent", AgentSpec(
-    "Interprets supplied health context together with neutral wearable measurements without assigning a "
-    "precomputed diagnosis or answer choice.",
+    "Interprets the supplied health context together with neutral wearable measurements, without diagnosing.",
     (*_A, *_B, *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
@@ -95,6 +94,8 @@ LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
     "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),
     "hard": LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2),
 }
+LEAD_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
+WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
 # Compatibility for callers that display the old setting.
 LEVEL_STEPS: dict[str, int] = {level: budget.max_steps or 1 for level, budget in LEVEL_LOOP_BUDGETS.items()}
 
@@ -117,11 +118,13 @@ def agent_prompt(name: str) -> str:
     return text
 
 
-def system_prompt(level: str, prompt: str, *sections: str) -> SystemPromptAssembly:
+def system_prompt(level: str | None, prompt: str, *sections: str,
+                  include_analysis: bool = True) -> SystemPromptAssembly:
     """Level first (how much to do), then the role's own prompt, the safety rules and any
     further sections (a task contract, the multiple-choice rule, the clock)."""
     sp = SystemPromptAssembly()
-    for order, text in enumerate((LEVELS[level], prompt, SAFETY, ANALYSIS, *sections)):
+    for order, text in enumerate(((LEVELS[level] if level else ""), prompt, SAFETY,
+                                  (ANALYSIS if include_analysis else ""), *sections)):
         if text:
             sp.register_section(f"s{order}", order, text)
     return sp
@@ -131,14 +134,15 @@ def system_prompt(level: str, prompt: str, *sections: str) -> SystemPromptAssemb
 MakeRegistry = Callable[[tuple[str, ...], "str | None", "tuple[str, ...] | None"], ToolRegistry]
 
 
-async def run_agent(name: str, level: str, message: str, llm: LlmCallable, make_registry: MakeRegistry,
+async def run_agent(name: str, level: str | None, message: str, llm: LlmCallable, make_registry: MakeRegistry,
                     *sections: str, node_id: str | None = None, session: SessionLog | None = None) -> SubagentResult:
     """Run agent `name` on the engine core at `level`: its spec gives its prompt, tools and metric
     scope; `message` is its input (the user's request, or a task of the plan); `sections` are added
     to its system prompt. With `node_id` its tools write only under work/<node_id>/; with `session`
     its events go into that log instead of a new one."""
     spec = SUBAGENTS.get(name)
-    budget = replace(LEVEL_LOOP_BUDGETS[level], max_context_tokens=getattr(llm, "context_window", None))
+    budget = replace(LEVEL_LOOP_BUDGETS[level] if level else WORKER_BUDGET,
+                     max_context_tokens=getattr(llm, "context_window", None))
     return await run_subagent(message, llm, registry=make_registry(spec.tools, node_id, spec.metrics),
                               system_prompt=system_prompt(level, agent_prompt(name), *sections),
                               loop_budget=budget, session=session)

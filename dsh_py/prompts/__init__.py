@@ -35,19 +35,16 @@ ROLE = (
 )
 SAFETY = """Medical safety:
 - Describe and quantify what the data shows; do not diagnose diseases or prescribe treatment.
-- If values look clinically alarming (e.g. sustained resting heart rate above 120 or below 40 BPM, long pauses between beats, or a sudden collapse-like motion followed by no movement), say so plainly and recommend seeing a medical professional.
+- If the data suggest an urgent or clinically concerning pattern, say so plainly and recommend appropriate professional care without claiming a diagnosis.
 - State uncertainty honestly; never invent numbers that were not computed from data."""
 # shared by every role after SAFETY: how to measure and how to judge, whatever the question
 ANALYSIS = """Analysis principles:
-- A pattern across days (how often, how long, how fast, what shape) is computed from the daily values, never judged by eye from a listing.
-- Use the definition the request gives, exactly. When it gives none, state the operational definition you use in one short clause.
-- Describe a usual or typical range with robust statistics (the median and the spread around it), not the extremes, which single outliers decide.
-- Call a value high, low or typical only against a reference: the supplied population reference or the user's own history. A value in the middle of its reference is typical, not a weak version of an extreme.
-- A combined judgement (fitness, activity, a metabolic or risk profile) weighs every relevant available signal and says which ones drive it; one signal stands in for it only when it is the only one available.
-- When the request asks for the strongest, largest or best of several candidates, measure every candidate before choosing.
-- Recommend the smallest step the evidence supports; escalate only for findings that are actually abnormal.
-- A conclusion never contradicts the figures it rests on: when a summary and its numbers disagree, the numbers decide.
-- Report something as undeterminable only when no recorded data or estimation route can address it."""
+- Compute patterns from recorded values, not by eye; use the request's definition, or briefly state your own.
+- Judge changes against the person's usual level and variation, and levels against a supplied reference when relevant.
+- Use robust summaries for typical behaviour; check coverage and plausible sensor errors before concluding.
+- Weigh every relevant signal and its direction; measure competing candidates before choosing the strongest.
+- Do not infer causation from co-occurrence, contradict computed evidence, or invent unavailable measurements.
+- State uncertainty when evidence is thin and recommend the smallest step the evidence supports."""
 
 # added when the input has options A-J
 MULTIPLE_CHOICE = (
@@ -83,6 +80,7 @@ SPECIALIST_METHOD = (
 # The effort level (how much to do), shared by every agent of a run: the easy agent, or the
 # planner, workers and decision of the planned pipeline (medium / hard).
 LEVELS: dict[str, str] = {tier: load(f"levels/{tier}") for tier in ("easy", "medium", "hard")}
+LEAD = Template(load("lead"))  # $agents
 
 
 def clock_note(now: datetime | None = None) -> str:

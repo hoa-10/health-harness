@@ -147,7 +147,7 @@ async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, mo
 
     monkeypatch.setattr(runner, "classify_task", fake_classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("analyse", provider=fake_provider(), jev_api_key="k", workspace=tmp_path,
+    result = await runner.run_task("analyse", provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
     assert result.tier == tier and result.answer == "done"
@@ -314,7 +314,7 @@ async def test_resilient_client_does_not_hide_nonretryable_request_errors(monkey
     assert calls == [primary.base_url]
 
 
-async def test_runner_without_jev_or_laya_fails_before_executor_llm(tmp_path, monkeypatch):
+async def test_removed_jev_route_fails_before_executor_llm(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("LAYA_MODEL_PATH", raising=False)
     executor_calls = []
@@ -324,8 +324,8 @@ async def test_runner_without_jev_or_laya_fails_before_executor_llm(tmp_path, mo
         return _text("done")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    with pytest.raises(ValueError, match="Jev.*Laya"):
-        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path)
+    with pytest.raises(ValueError, match="Jev routing has been removed"):
+        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, routing="jev")
     assert executor_calls == []
 
 
@@ -359,7 +359,7 @@ async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
     assert result.state.nodes["direct"].tools == ["get_window", "get_window"]
 
 
-async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, monkeypatch):
+async def test_runner_ignores_external_router_keys_and_uses_lead(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
     monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
     route_keys, executor_prompts = [], []
@@ -374,13 +374,13 @@ async def test_runner_without_jev_forces_laya_and_never_self_routes(tmp_path, mo
 
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, use_jev=False)
-    assert result.tier == "easy" and result.decision["model"] == "laya"
-    assert route_keys == ["laya"] and len(executor_prompts) == 1
+    result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path)
+    assert result.tier == "lead" and result.decision["model"] == "lead"
+    assert route_keys == [] and len(executor_prompts) == 1
     assert "Tiers:" not in executor_prompts[0]
 
 
-async def test_runner_prefers_jev_then_falls_back_to_laya(tmp_path, monkeypatch):
+async def test_runner_never_calls_external_router_even_with_keys(tmp_path, monkeypatch):
     route_keys = []
 
     async def classify(task, key, **kw):
@@ -394,15 +394,15 @@ async def test_runner_prefers_jev_then_falls_back_to_laya(tmp_path, monkeypatch)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
     monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
-    await runner.run_task("jev", provider=local_qwen(), workspace=tmp_path)
+    await runner.run_task("first", provider=local_qwen(), workspace=tmp_path)
 
     monkeypatch.delenv("OPENROUTER_API_KEY")
-    await runner.run_task("laya", provider=local_qwen(), workspace=tmp_path)
+    await runner.run_task("second", provider=local_qwen(), workspace=tmp_path)
 
-    assert route_keys == ["jev-key", "laya"]
+    assert route_keys == []
 
 
-async def test_runner_stops_when_both_decision_backends_fail(tmp_path, monkeypatch):
+async def test_runner_rejects_removed_jev_route_even_with_keys(tmp_path, monkeypatch):
     executor_calls = []
 
     async def classify(task, key, **kw):
@@ -416,8 +416,8 @@ async def test_runner_stops_when_both_decision_backends_fail(tmp_path, monkeypat
     monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
 
-    with pytest.raises(RuntimeError, match="routing failed"):
-        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path)
+    with pytest.raises(ValueError, match="Jev routing has been removed"):
+        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, routing="jev")
     assert executor_calls == []
 
 

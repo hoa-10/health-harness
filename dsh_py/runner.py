@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Collection
 from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
 from dsh_py.orchestration.direct import run_direct
+from dsh_py.orchestration.dag import PlanError
+from dsh_py.orchestration.lead import run_lead_agent, strip_lead_protocol, validate_lead_plan
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
@@ -39,7 +42,8 @@ from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
 )
 from dsh_py.orchestration.router import RouteDecision, Tier, classify_task
 from dsh_py.engine.session.log import SessionLog
-from dsh_py.state import Budget, RunInput, RunState
+from dsh_py.engine.agent.subagent import run_subagent
+from dsh_py.state import Budget, NodeState, RunInput, RunState
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
@@ -58,7 +62,7 @@ class TaskResult:
     session: SessionLog           # full event log, route/decision first
 
     @property
-    def tier(self) -> Tier:
+    def tier(self) -> str:
         return self.state.input.tier
 
     @property
@@ -94,6 +98,7 @@ async def run_task(
     now: datetime | None = None,
     data_window: bool = True,
     output_format: str = "",
+    routing: str | None = None,
 ) -> TaskResult:
     """`now` sets the agent's clock (default: the machine's), e.g. the `today` of a benchmark question.
     data_window=False describes the daily records without the 28-day analysis window (questions about any
@@ -101,18 +106,13 @@ async def run_task(
 
     if not task.strip():
         raise ValueError("task is empty")
-    # The executor model never routes. `use_jev=True` prefers Jev and falls back
-    # to configured Laya; `use_jev=False` explicitly selects local Laya.
-    jev_key: str | None = None
-    if use_jev:
-        jev_key = jev_api_key or os.environ.get("OPENROUTER_API_KEY")
-    if not jev_key and os.environ.get("LAYA_MODEL_PATH"):
-        jev_key = "laya"
-    if tier is None and not jev_key:
-        raise ValueError(
-            "routing requires Jev (OPENROUTER_API_KEY) or Laya (LAYA_MODEL_PATH); "
-            "the executor LLM is not allowed to select its own tier"
-        )
+    if routing == "jev":
+        raise ValueError("Jev routing has been removed; use the lead agent")
+    routing = routing or ("tier" if tier is not None else "lead")
+    if routing not in {"lead", "tier"}:
+        raise ValueError("routing must be 'lead' or 'tier'")
+    if routing == "tier" and tier is None:
+        raise ValueError("tier routing requires an explicit tier")
     python_dir = python_dir or os.environ.get("DSH_PYTHON_DIR")
     shell_env: dict[str, str] = {}
     if python_dir:
@@ -137,18 +137,15 @@ async def run_task(
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
 
-    # 1. Route: Jev classifies the task before anything else runs (question + options only:
-    #    the raw records would overflow its 32k context and say nothing about difficulty).
-    if tier:
-        decision = RouteDecision(tier=tier, forced=True)
-    elif jev_key:
-        decision = await classify_task(routing_state(bundle) if bundle is not None else task, jev_key)
-        if decision.error:
-            raise RuntimeError(f"routing failed: {decision.error}")
-    session.append("route/decision", asdict(decision))
-    tier = decision.tier
+    # Lead chooses SELF/PLAN in its first response. An explicit tier is retained
+    # only for controlled ablations; no external router is consulted.
+    if routing == "lead":
+        decision_data = {"tier": "lead", "model": "lead", "forced": False}
+    else:
+        decision_data = {"tier": tier, "model": "explicit-tier", "forced": True}
+    session.append("route/decision", decision_data)
     state = RunState(
-        input=RunInput(task=task, clock=health_prompts.clock_note(now), workspace=str(root), decision=asdict(decision),
+        input=RunInput(task=task, clock=health_prompts.clock_note(now), workspace=str(root), decision=decision_data,
                        model_input=model_input, data=bundle, output_format=output_format),
         budget=budget,
     )
@@ -190,7 +187,66 @@ async def run_task(
 
     # 2. Routing selects an execution policy as well as effort. Small requests
     # avoid planner and writer round trips; only hard requests pay for a plan.
-    if tier in {"easy", "medium"}:
+    if routing == "lead":
+        request = f"{model_input}\n\n{state.input.clock}"
+        options = getattr(bundle, "options", None) or {}
+        lead_llm = budget.wrap(role_llm("hard", thinking=True))
+        result, mode = await run_lead_agent(request, lead_llm, make_registry, cfg.literature_search,
+                                             session, output_format=output_format, multiple_choice=bool(options))
+        state.mode, state.mode_reason, state.assumptions = mode.mode, mode.reason, mode.assumptions
+        session.append("pipeline/step", {"stage": "lead/mode", "data": asdict(mode)})
+        if result.stop_reason != "completed":
+            state.failure = f"lead stopped: {result.stop_reason}"
+        elif mode.mode == "PLAN":
+            plan_text = result.output
+            nodes = None
+            for attempt in (1, 2):
+                try:
+                    nodes = validate_lead_plan(plan_text, cfg.max_tasks, cfg.literature_search, options)
+                    break
+                except PlanError as error:
+                    session.append("pipeline/step", {"stage": "plan/invalid", "data": {
+                        "attempt": attempt, "problems": error.problems}})
+                    if attempt == 1:
+                        retry_prompt = health_agents.system_prompt(None, health_prompts.LEAD.substitute(
+                            agents=health_agents.catalog_text(cfg.literature_search)), include_analysis=False)
+                        retry = await run_subagent(
+                            request + "\n\nYour plan was rejected: " + "; ".join(error.problems)
+                            + "\nReturn a corrected MODE: PLAN reply with task blocks. No tools.",
+                            lead_llm, system_prompt=retry_prompt,
+                        )
+                        plan_text = retry.output
+            if nodes is not None:
+                await run_planned(
+                    state, level=None, session=session, jev_api_key=None,
+                    planner_llm=lead_llm, node_llm=role_llm("node"),
+                    writer_llm=role_llm("hard", thinking=True),
+                    verifier_llm=role_llm("hard"), make_registry=make_registry,
+                    config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
+                    prepared_plan=nodes,
+                )
+            else:
+                session.append("pipeline/step", {"stage": "plan/fallback-self", "data": {}})
+                state.mode, state.mode_reason = "SELF", "invalid plan after one retry"
+                session.append("pipeline/step", {"stage": "lead/mode", "data": {
+                    "mode": state.mode, "reason": state.mode_reason, "assumptions": state.assumptions,
+                    "warning": "plan validation failed twice"}})
+                result, _ = await run_lead_agent(request, lead_llm, make_registry, cfg.literature_search,
+                                                  session, force_self=True, output_format=output_format,
+                                                  multiple_choice=bool(options))
+                state.answer = strip_lead_protocol(result.output)
+                state.nodes["lead"] = NodeState(
+                    "lead", health_agents.GENERAL, request, status="done", attempts=2,
+                    conclusion=state.answer, tools=health_agents.tools_called(session.events),
+                    trace=health_agents.trace_of(session.events))
+        else:
+            state.answer = strip_lead_protocol(result.output)
+            node = NodeState("lead", health_agents.GENERAL, request, status="done", attempts=1,
+                             conclusion=state.answer, tools=health_agents.tools_called(session.events),
+                             trace=health_agents.trace_of(session.events), started_at=time.time(),
+                             finished_at=time.time())
+            state.nodes[node.id] = node
+    elif tier in {"easy", "medium"}:
         await run_direct(
             state,
             level=tier,
@@ -203,7 +259,7 @@ async def run_task(
             state,
             level=tier,
             session=session,
-            jev_api_key=jev_key,
+            jev_api_key=None,
             planner_llm=role_llm(tier, thinking=True),
             node_llm=role_llm("node"),
             writer_llm=role_llm(tier, thinking=True),
@@ -220,7 +276,7 @@ async def run_task(
                              make_registry=make_registry)
     state.choice = _choice(state)
     if state.choice is None:
-        await _complete_answer(state, session, budget.wrap(role_llm(tier)))
+        await _complete_answer(state, session, budget.wrap(role_llm("hard" if routing == "lead" else tier)))
     return TaskResult(state=state, session=session)
 
 

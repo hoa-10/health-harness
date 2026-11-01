@@ -218,7 +218,7 @@ async def test_tools_refuse_metrics_outside_the_permitted_domain():
     assert len(WEARABLE_TOOLS) == len(set(WEARABLE_TOOLS))
 
 
-async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choice(tmp_path, monkeypatch):
+async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monkeypatch):
     text = make_input({"RHR": daily(60, lambda i: 60.0 + (i % 3))})
     routed: list[str] = []
     seen: dict = {}
@@ -246,7 +246,7 @@ async def test_runner_routes_on_question_only_gives_tier_tools_and_extracts_choi
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task(text, provider=fake_provider(), jev_api_key="k", workspace=tmp_path,
                                    config=runner.RunConfig(output_policy=False))
-    assert "RHR=" not in str(routed[0]) and "options" not in routed[0]   # Jev sees neither raw data nor options
+    assert routed == []  # no external routing call
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
     assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
     assert "Begin your final response" in seen["system"]
