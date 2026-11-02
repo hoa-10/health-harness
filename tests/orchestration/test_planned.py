@@ -605,3 +605,16 @@ def test_plan_rejects_a_task_asking_an_agent_for_metrics_outside_its_scope():
     assert not any("'steps'" in p for p in problems)
 
 
+
+
+def test_a_task_may_name_the_candidates_but_not_an_option_conclusion():
+    options = {"A": "sleep_duration <-> steps", "B": "bed_time_std <-> rhr",
+               "C": "avg_stress_level, sleep_efficiency, steps",
+               "D": "rhr and avg_stress_level move together on the SAME day"}
+    names = parse_plan(json.dumps({"tasks": [task("pairs", "correlation_agent", must=[
+        "Spearman r up to lag 3 for sleep_duration <-> steps, bed_time_std <-> rhr, and the group "
+        "avg_stress_level, sleep_efficiency, steps"])]}), ha.AGENTS)
+    assert agent_problems(names, options=options) == []
+    leaks = parse_plan(json.dumps({"tasks": [task("pairs", "correlation_agent", must=[
+        "check whether rhr and avg_stress_level move together on the SAME day"])]}), ha.AGENTS)
+    assert agent_problems(leaks, options=options)

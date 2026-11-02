@@ -71,6 +71,14 @@ class PipelineFailure(RuntimeError):
     pass
 
 
+def _only_metric_names(text: str) -> bool:
+    """True when an option names metrics and nothing else (a candidate pair or group, not a conclusion)."""
+    rest = text.casefold()
+    for m in sorted(mentioned_metrics(text), key=len, reverse=True):
+        rest = rest.replace(m.casefold(), " ")
+    return bool(mentioned_metrics(text)) and not re.search(r"[a-z]{2,}", re.sub(r"\band\b", " ", rest))
+
+
 def agent_problems(
     nodes: list[TaskNode],
     unrecorded: frozenset[str] = frozenset(),
@@ -92,6 +100,7 @@ def agent_problems(
         repeats_an_answer = any(
             len(normalized := re.sub(r"\s+", " ", str(text)).strip().casefold()) >= 12
             and normalized in normalized_contract
+            and not _only_metric_names(str(text))   # a candidate to measure ("rhr <-> steps") is no answer
             for text in (options or {}).values()
         )
         if names_an_answer or repeats_an_answer:

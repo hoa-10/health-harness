@@ -49,6 +49,9 @@ data and the conclusions of the tasks it depends on; it never sees your reasonin
 - Assign it to the agent whose role covers its data; never ask an agent for data outside its role.
 - Make it self-contained: name the data, the exact dates, what it is compared with, and what the
   result will decide.
+- Workers do not see the answer choices. When the request asks which of several candidates (pairs,
+  groups, periods, metrics) stands out, name every candidate to measure in the task, without option
+  letters or the choices' conclusions.
 - Before replying, check: complete (the answer follows from these results), every task necessary,
   right agent, scope and purpose stated, every dependency real, no task waiting without need.
 
