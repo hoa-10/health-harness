@@ -304,3 +304,26 @@ def test_position_and_baseline_tools_return_numbers_without_a_threshold_label():
     assert "robust_z" in base and "pct_change" in base and "label" not in base
     for d in tools.values():
         assert "label" not in d.description and "tertile" not in d.description
+
+
+def test_deviation_runs_reports_days_and_runs_outside_a_band_the_agent_defines():
+    # first half steady at 100 (+-1), second half: a 3-day run at 130, back inside after it, one low day
+    vals = [100 + (i % 3 - 1) for i in range(14)] + [100, 130, 131, 130, 100, 101, 99, 100, 70, 100, 99, 101, 100, 100]
+    b = parse_wearable_input(make_input({"RHR": daily(28, lambda i: vals[i])}))
+    res = an.deviation_runs(b, "rhr", reference="first_half", center="median", spread="nmad", k=3,
+                            evaluate="second_half")
+    assert res["reference"]["center"] == 100 and res["bounds"][0] < 100 < res["bounds"][1]
+    assert res["n_outside"] == 4 and res["n_above"] == 3 and res["n_below"] == 1
+    big = max(res["runs"], key=lambda r: r["days"])
+    assert big["days"] == 3 and big["direction"] == "above" and big["peak_value"] == 131
+    window = b.window("rhr")
+    assert big["start"] == str(window[15][0]) and big["back_inside_on"] == str(window[18][0])
+    assert "label" not in json.dumps(res) and "description" not in res
+
+
+def test_trajectory_profile_gives_numbers_not_a_shape_name():
+    hump = parse_wearable_input(make_input({"RHR": daily(28, lambda i: 60 + 10 - abs(i - 14) * 0.7)}))
+    res = an.trajectory_profile(hump, "rhr")
+    assert len(res["weekly_means"]) == 4 and res["quadratic"]["r2"] > res["linear"]["r2"]
+    assert res["quadratic"]["vertex_inside_window"] and abs(res["max"]["day_index"] - 14) <= 1
+    assert "label" not in json.dumps(res)

@@ -511,6 +511,82 @@ def change_point(b: WearableBundle, m: str) -> dict[str, Any]:
             "method": "binary segmentation of the mean, BIC penalty, min segment 5 days"}
 
 
+# --- neutral pattern measurements: the agent supplies every definition, no thresholds or labels here ---
+
+_SUBPERIODS = {"window": (0, WINDOW_DAYS), "first_half": (0, 14), "second_half": (14, WINDOW_DAYS),
+               "last_7": (WINDOW_DAYS - 7, WINDOW_DAYS), "prior_21": (0, WINDOW_DAYS - 7)}
+
+
+def deviation_runs(b: WearableBundle, m: str, reference: str, center: str, spread: str, k: float,
+                   evaluate: str = "window") -> dict[str, Any]:
+    """Days of the `evaluate` part of the window outside reference center +- k x spread, grouped into runs of
+    consecutive days, each with its peak and the first later recorded day back inside the band."""
+    ref = _period(b, m, reference)
+    if len(ref) < 3:
+        return {"metric": m, "error": f"too few {m} values in the reference period {reference!r} ({len(ref)})"}
+    c = stats.median(ref) if center == "median" else statistics.fmean(ref)
+    s = stats.nmad(ref) if spread == "nmad" else statistics.stdev(ref)
+    lo, hi = c - k * s, c + k * s
+    days = b.window(m)
+    a, z = _SUBPERIODS[evaluate]
+    part = days[a:z]
+    flags = [v is not None and (v < lo or v > hi) for _, v in part]
+    zf = (lambda v: _r((v - c) / s)) if s else (lambda v: None)
+    runs_out = []
+    for start, length in stats.runs(flags):
+        seg = part[start:start + length]
+        peak_d, peak_v = max(seg, key=lambda dv: abs(dv[1] - c))
+        back = next((d for d, v in days[a + start + length:] if v is not None and lo <= v <= hi), None)
+        runs_out.append({"start": str(seg[0][0]), "end": str(seg[-1][0]), "days": length,
+                         "direction": "above" if peak_v > hi else "below", "peak_date": str(peak_d),
+                         "peak_value": peak_v, "peak_z": zf(peak_v), "back_inside_on": str(back) if back else None})
+    outside = [{"date": str(d), "value": v, "z": zf(v)} for (d, v), f in zip(part, flags) if f]
+    return {"metric": m, "unit": _unit(m),
+            "reference": {"period": reference, "center": _r(c), "center_stat": center, "spread": _r(s),
+                          "spread_stat": spread, "n": len(ref)},
+            "k": k, "bounds": [_r(lo), _r(hi)],
+            "evaluated": {"period": evaluate, "from": str(part[0][0]) if part else None,
+                          "to": str(part[-1][0]) if part else None, "n_valid": sum(v is not None for _, v in part)},
+            "n_outside": len(outside), "n_above": sum(o["value"] > hi for o in outside),
+            "n_below": sum(o["value"] < lo for o in outside), "outside_days": outside, "runs": runs_out}
+
+
+def _r2(ys: Sequence[float], fit: Sequence[float]) -> float | None:
+    total = sum((y - statistics.fmean(ys)) ** 2 for y in ys)
+    return _r(1 - sum((y - f) ** 2 for y, f in zip(ys, fit)) / total, 3) if total else None
+
+
+def trajectory_profile(b: WearableBundle, m: str) -> dict[str, Any]:
+    """How a metric moves across the window, in numbers: weekly means, a robust slope, linear and quadratic fits
+    and where the highest and lowest days fall. Naming the shape is left to the reader."""
+    days = b.window(m)
+    pts = [(i, v) for i, (_, v) in enumerate(days) if v is not None]
+    if len(pts) < 7:
+        return {"metric": m, "error": f"too few {m} values in the window ({len(pts)})"}
+    xs, ys = [float(i) for i, _ in pts], [v for _, v in pts]
+    weekly = []
+    for w in range(WINDOW_DAYS // 7):
+        vals = [v for i, v in pts if 7 * w <= i < 7 * w + 7]
+        weekly.append({"week": w + 1, "from": str(days[7 * w][0]), "mean": _r(statistics.fmean(vals)) if vals else None,
+                       "n": len(vals)})
+    lin = stats.least_squares([[x] for x in xs], ys)
+    quad = stats.least_squares([[x, x * x] for x in xs], ys)
+    out = {"metric": m, "unit": _unit(m), "n_valid": len(pts), "weekly_means": weekly,
+           "theil_sen_slope_per_day": _r(stats.theil_sen(xs, ys), 4),
+           "mann_kendall": {k: _r(v, 4) for k, v in stats.mann_kendall(ys).items()},
+           "linear": {"slope_per_day": _r(lin[1], 4), "r2": _r2(ys, [lin[0] + lin[1] * x for x in xs])} if lin else None}
+    if quad:
+        vertex = -quad[1] / (2 * quad[2]) if quad[2] else None
+        out["quadratic"] = {"curvature": _r(quad[2], 5),
+                            "r2": _r2(ys, [quad[0] + quad[1] * x + quad[2] * x * x for x in xs]),
+                            "vertex_day_index": _r(vertex, 1) if vertex is not None else None,
+                            "vertex_inside_window": vertex is not None and 0 <= vertex <= WINDOW_DAYS - 1}
+    for name, pick in (("max", max), ("min", min)):
+        i, v = pick(pts, key=lambda p: p[1])
+        out[name] = {"date": str(days[i][0]), "day_index": i, "value": v}
+    return out
+
+
 # --- D. cross-signal relationships ------------------------------------------
 
 def _lag_pairs(b: WearableBundle, ma: str, mb: str, lag: int,

@@ -29,6 +29,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "E": ("blood_panel_assess", "phenotype_classify", "fitness_profile", "recommendation_policy"),
     "F": ("option_screen", "match_label_to_option", "make_chart", "run_python"),
     "G": ("correlation_table", "pairwise_correlations"),
+    "H": ("deviation_runs", "trajectory_profile"),
 }
 WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
 ALL_METRICS: tuple[str, ...] = tuple(METRICS)
@@ -98,6 +99,16 @@ class PeriodArgs(MetricArg):
 
 class ThresholdArgs(MetricArg):
     k: float = Field(default=1.5, gt=0, description="Deviation threshold in nMAD units.")
+
+
+class DeviationArgs(MetricArg):
+    reference: _PERIODS = Field(description="Period whose values define the usual level (window = most recent 28 "
+                                            "days; halves, last_7 and prior_21 are parts of it; history = before it).")
+    center: Literal["median", "mean"] = Field(description="Center of the band.")
+    spread: Literal["nmad", "sd"] = Field(description="Spread unit of the band (normalized MAD or standard deviation).")
+    k: float = Field(gt=0, description="Band half-width in spread units, as the question defines it.")
+    evaluate: Literal["window", "first_half", "second_half", "last_7", "prior_21"] = Field(
+        default="window", description="Part of the window whose days are checked against the band.")
 
 
 class PairArgs(BaseModel):
@@ -258,6 +269,16 @@ def create_wearable_tools(
         "recovery_time": ("How fast the metric recovered from its largest multi-day deviation in the window, with a "
                           "speed label (rapid / moderate / slow / no recovery).",
                           ThresholdArgs, lambda a: an.recovery_time(data(), metric(a.metric), a.k)),
+        "deviation_runs": ("Days outside a band (center +- k x spread of a reference period you choose), grouped "
+                           "into runs of consecutive days with each run's peak and the first later day back inside. "
+                           "Use when counting or describing days or episodes away from a usual level, or how fast "
+                           "one settled.",
+                           DeviationArgs, lambda a: an.deviation_runs(data(), metric(a.metric), a.reference, a.center,
+                                                                      a.spread, a.k, a.evaluate)),
+        "trajectory_profile": ("A metric's course over the 28-day window in numbers: weekly means, robust slope, "
+                               "trend test, linear and quadratic fits (R2, curvature, turning day), highest and "
+                               "lowest days. Use when the question is about the shape or direction of that course.",
+                               MetricArg, lambda a: an.trajectory_profile(data(), metric(a.metric))),
         "change_point": ("Dates where a metric's window mean shifts, with the dates and mean of each segment "
                          "(binary segmentation). Use when the question is about when or how the level changed within "
                          "the window.",

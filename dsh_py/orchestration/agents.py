@@ -33,6 +33,8 @@ RAW_RELATIONSHIP_TOOLS = GROUPS["G"]
 # series' mean shifts (segments and means only, no label).
 COMPUTE = ("run_python",)
 SEGMENTS = ("change_point",)
+# Neutral pattern measurements whose band, reference and k the agent sets from the question.
+PATTERNS = GROUPS["H"]
 
 # Kept in the analysis library only for reproducing old experiments.  Harmness
 # agents do not receive tools fitted to WearableQA answers, rule-based health
@@ -50,13 +52,13 @@ EXCLUDED_BENCHMARK_TOOLS = frozenset({
 SUBAGENTS = SubagentRegistry()
 SUBAGENTS.register("activity_agent", AgentSpec(
     "Measures and compares movement and exercise patterns over time and against suitable references.",
-    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["activity"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *PATTERNS, *COMPUTE), DOMAINS["activity"], prompt_file=True))
 SUBAGENTS.register("sleep_agent", AgentSpec(
     "Measures and compares sleep patterns, consistency, and change over time.",
-    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["sleep"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *PATTERNS, *COMPUTE), DOMAINS["sleep"], prompt_file=True))
 SUBAGENTS.register("cardio_agent", AgentSpec(
     "Measures and compares cardiovascular wearable patterns and their changes over time.",
-    (*_A, *_B, *SEGMENTS, *COMPUTE), DOMAINS["cardio"], prompt_file=True))
+    (*_A, *_B, *SEGMENTS, *PATTERNS, *COMPUTE), DOMAINS["cardio"], prompt_file=True))
 SUBAGENTS.register("correlation_agent", AgentSpec(
     "Measures relationships, agreement, and timing between recorded wearable signals.",
     (*_A, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS, prompt_file=True))
