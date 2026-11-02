@@ -685,3 +685,10 @@ async def test_switching_keys_is_announced_without_the_key(monkeypatch, capsys):
 def test_server_side_failures_are_retried(message):
     from dsh_py.llm.providers import dropped_connection
     assert dropped_connection(LlmRequestError(message))
+
+
+def test_local_server_context_can_be_declared(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_CONTEXT", "20480")
+    assert local_qwen().context_window == 20480
+    monkeypatch.delenv("LOCAL_LLM_CONTEXT")
+    assert local_qwen().context_window == 32768
