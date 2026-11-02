@@ -318,6 +318,7 @@ def test_deviation_runs_reports_days_and_runs_outside_a_band_the_agent_defines()
     assert big["days"] == 3 and big["direction"] == "above" and big["peak_value"] == 131
     window = b.window("rhr")
     assert big["start"] == str(window[15][0]) and big["back_inside_on"] == str(window[18][0])
+    assert big["days_peak_to_back"] == 2                          # peak on day 16, back inside on day 18
     assert "label" not in json.dumps(res) and "description" not in res
 
 

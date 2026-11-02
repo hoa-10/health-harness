@@ -219,7 +219,7 @@ def parse_worker_reply(reply: str) -> dict[str, Any]:
     report, missing, artifacts = [], [], []
     sections: dict[str, list[str]] = {"conclusion": [], "evidence": []}
     current = None
-    for line in reply.strip().splitlines():
+    for line in reply.strip().replace("**", "").splitlines():   # bold labels ("**Missing:** none") are still labels
         if m := _MISSING.match(line):
             item = m.group(1).strip()
             # "none ...", "nothing", "n/a", "no missing items" mean nothing is missing; "No HRV records" is an item

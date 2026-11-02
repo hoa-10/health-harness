@@ -539,7 +539,8 @@ def deviation_runs(b: WearableBundle, m: str, reference: str, center: str, sprea
         back = next((d for d, v in days[a + start + length:] if v is not None and lo <= v <= hi), None)
         runs_out.append({"start": str(seg[0][0]), "end": str(seg[-1][0]), "days": length,
                          "direction": "above" if peak_v > hi else "below", "peak_date": str(peak_d),
-                         "peak_value": peak_v, "peak_z": zf(peak_v), "back_inside_on": str(back) if back else None})
+                         "peak_value": peak_v, "peak_z": zf(peak_v), "back_inside_on": str(back) if back else None,
+                         "days_peak_to_back": (back - peak_d).days if back else None})
     outside = [{"date": str(d), "value": v, "z": zf(v)} for (d, v), f in zip(part, flags) if f]
     return {"metric": m, "unit": _unit(m),
             "reference": {"period": reference, "center": _r(c), "center_stat": center, "spread": _r(s),

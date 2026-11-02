@@ -137,3 +137,9 @@ def test_no_tool_repeats_what_the_input_already_shows_or_another_tool_returns():
     assert gone.isdisjoint(WEARABLE_TOOLS)
     assert gone.isdisjoint(tool for spec in ha.AGENTS.values() for tool in spec.tools)
     assert "query_metric" in ha.AGENTS["activity_agent"].tools and "get_history" not in ha.AGENTS["activity_agent"].tools
+
+
+def test_bold_contract_labels_parse_like_plain_ones():
+    r = ha.parse_worker_reply("**CONCLUSION:** RHR never departed.\n\n**EVIDENCE:** band 46-55 bpm.\n\n**Missing:** None")
+    assert r["conclusion"] == "RHR never departed." and r["evidence"] == "band 46-55 bpm."
+    assert r["missing"] == [] and r["status"] == "complete"
