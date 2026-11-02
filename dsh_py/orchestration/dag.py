@@ -52,7 +52,8 @@ _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)$")
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")
+    """A task id: snake_case, at most 32 characters (ids and the dependencies naming them are cut alike)."""
+    return re.sub(r"[^a-z0-9]+", "_", text.strip().lower()).strip("_")[:32].strip("_")
 
 
 def _text_plan(text: str) -> list[dict[str, Any]] | None:
@@ -66,7 +67,8 @@ def _text_plan(text: str) -> list[dict[str, Any]] | None:
     field = None
     for line in text.splitlines():
         if m := _LABEL.match(line):
-            field, value = _LABELS[m.group(1).lower()], m.group(2).strip()
+            # models often bold labels and values ("**DEPENDS ON:** none"): emphasis marks carry no meaning
+            field, value = _LABELS[m.group(1).lower()], m.group(2).strip().strip("*`_ ").strip()
             if field == "id":
                 tasks.append({"id": _slug(value), "must_report": []})
             elif not tasks:

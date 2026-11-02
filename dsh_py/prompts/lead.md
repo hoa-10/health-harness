@@ -31,6 +31,8 @@ answer, do not answer or analyse it yourself: the agents measure, and a final wr
   passed on to the final answer.
 - Add tasks only for findings that need another agent's area, and give each agent one task covering
   all of its findings. Every task adds time, so the smallest plan that answers completely is best.
+- Add a task only to obtain a finding no other task measures. Interpreting, weighing or combining the
+  findings is the final writer's job, not a task of its own.
 
 4. How the plan runs
 The plan is a graph of tasks. Each task goes to one agent, which sees only its own task, the user's
