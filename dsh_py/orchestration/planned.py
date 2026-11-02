@@ -1,9 +1,8 @@
-"""Unified planned pipeline for every effort level, operating on one RunState (dsh_py/state.py).
+"""Planned pipeline, operating on one RunState (dsh_py/state.py).
 
-    planner (level changes effort/budget only; at most LEVEL_TASKS[level] tasks)
-      -> code validation (DAG structure, known agents, data the agents can reach), <=1 re-plan
+    the lead's validated plan (orchestration/lead.py)
       -> scheduler: each task starts once its parents finish and runs its agent on the engine core
-         (agents.run_agent) at the same level; its input is the task, its contract and the user's data;
+         (agents.run_agent); its input is the task, its contract and the user's data;
          an empty or broken reply is retried once
       -> decision: the planner's own chat continues with every task's conclusion and decides the answer
       -> output check: code number check + judges, <=1 revision; after the revision only a failed number
@@ -34,18 +33,15 @@ from dsh_py.orchestration.dag import DEFAULT_CONCLUSION, MAX_NODES, PlanError, T
 from dsh_py.state import NodeState, RunState, timeout
 from dsh_py.wearable.data import mentioned_metrics
 
-LEVEL_TASKS = {"easy": 1, "medium": 2, "hard": MAX_NODES}  # effort budget; every level uses the same flow
-
 
 @dataclass
 class RunConfig:
-    """Limits for one run. The budget part applies to every level; the rest to the planned pipeline."""
+    """Limits for one run."""
     max_parallel: int = 4
     max_tasks: int = 5
     max_node_attempts: int = 2      # first try + 1 retry of an empty or broken reply
     max_llm_calls: int = 80         # across planner, all agents (every step) and the decision
     max_seconds: float = 1800.0      # a thinking model on the hard pipeline needs more than 20 minutes
-    literature_search: bool = True  # False without internet: no evidence_agent (PubMed / Europe PMC)
     output_policy: bool = True      # False for benchmark scoring: release the writer's answer without judge/gates
     # General loop components. Legacy behavior stays the default until the
     # frozen ablation demonstrates that a component improves the harness.
@@ -285,7 +281,6 @@ def deterministic_output_problems(answer: str, allowed_text: str = "") -> list[s
 async def run_planned(
     state: RunState,
     *,
-    level: str | None,                  # None for lead routing (no tier prompt)
     session: SessionLog,
     planner_llm: LlmCallable,
     node_llm: LlmCallable,
@@ -293,12 +288,11 @@ async def run_planned(
     make_registry: ha.MakeRegistry,     # (tools, node id or None, permitted metrics) -> registry, sandboxed per node
     verifier_llm: LlmCallable | None = None,
     config: RunConfig | None = None,
-    prepared_plan: list[TaskNode] | None = None,
+    prepared_plan: list[TaskNode],
 ) -> None:
     """Run the planned pipeline, writing every outcome into `state`. Never raises
     for ordinary failures: they end up in `state.failure`."""
     cfg = config or RunConfig()
-    max_tasks = cfg.max_tasks if level is None else LEVEL_TASKS[level]
     budget = state.budget
     raw_verifier_llm = verifier_llm or writer_llm
     planner_llm, node_llm, writer_llm, verifier_llm = (
@@ -321,30 +315,6 @@ async def run_planned(
     def trace(stage: str, **data: Any) -> None:
         session.append("pipeline/step", {"stage": stage, "data": json.loads(json.dumps(data, default=str))})
 
-    # 1. Plan: planner (picks an agent per task) -> code validation; at most one re-plan.
-    async def call_planner(prompt: str) -> str:
-        sp = ha.system_prompt(level, hp.PLANNER.substitute(
-            agents=ha.catalog_text(cfg.literature_search), max_tasks=max_tasks,
-            reasoning=hp.PLANNER_REASONING if cfg.reasoning_enabled else "",
-            evidence=hp.PLANNER_EVIDENCE if cfg.literature_search else ""))
-        res = await run_subagent(prompt, planner_llm, system_prompt=sp)
-        if res.stop_reason != "completed":
-            raise PipelineFailure(f"planner stopped: {res.stop_reason}: {res.output[:300]}")
-        return res.output
-
-    def validate_plan(text: str) -> list[TaskNode]:
-        nodes = parse_plan(text, ha.plannable(cfg.literature_search), max_tasks=max_tasks)
-        problems = agent_problems(nodes, unrecorded, options)
-        if cfg.reasoning_enabled:
-            for node in nodes:
-                if not node.rationale:
-                    problems.append(f"task {node.id!r}: rationale is required when reasoning is enabled")
-                if not node.success_check:
-                    problems.append(f"task {node.id!r}: success_check is required when reasoning is enabled")
-        if problems:
-            raise PlanError(problems)
-        return nodes
-
     def record_attempt(attempt: int, nodes: list[TaskNode] | None, problems: list[str]) -> None:
         entry: dict[str, Any] = {"attempt": attempt}
         if nodes is not None:
@@ -352,8 +322,6 @@ async def run_planned(
         if problems:
             entry["problems"] = problems
         state.plan.history.append(entry)
-
-    planner_input = f"User request and supplied data:\n{request}"
 
     # 2. Scheduler + coordinator. A node reads its parents' states and the coordinator
     #    commits its result into state.nodes[node.id].
@@ -371,7 +339,7 @@ async def run_planned(
         prompt, parsed = message, None
         for attempt in range(1, cfg.max_node_attempts + 1):
             ns.attempts = attempt
-            res = await ha.run_agent(node.agent, level, prompt, node_llm, make_registry,
+            res = await ha.run_agent(node.agent, prompt, node_llm, make_registry,
                                      hp.NODE.substitute(node_id=node.id), node_id=node.id)
             events = res.session.events if res.session else []
             rows, text = ha.tool_facts(events)
@@ -400,29 +368,9 @@ async def run_planned(
 
     try:
         async with timeout(budget.remaining_seconds()):
-            if prepared_plan is not None:
-                nodes = prepared_plan
-                record_attempt(1, nodes, [])
-                trace("plan/created", attempt=1, plan=plan_to_json(nodes))
-            else:
-                text = await call_planner(planner_input)
-                try:
-                    nodes = validate_plan(text)
-                    record_attempt(1, nodes, [])
-                    trace("plan/created", attempt=1, plan=plan_to_json(nodes))
-                except PlanError as e:
-                    record_attempt(1, None, e.problems)
-                    trace("plan/invalid", attempt=1, problems=e.problems)
-                    text = await call_planner(planner_input + "\n\n" + hp.REPLAN.substitute(
-                        problems="\n".join(f"- {p}" for p in e.problems)))
-                    try:
-                        nodes = validate_plan(text)
-                    except PlanError as e2:
-                        record_attempt(2, None, e2.problems)
-                        trace("plan/invalid", attempt=2, problems=e2.problems)
-                        raise PipelineFailure(f"planner produced no valid plan: {'; '.join(e2.problems)}") from None
-                    record_attempt(2, nodes, [])
-                    trace("plan/created", attempt=2, plan=plan_to_json(nodes))
+            nodes = prepared_plan
+            record_attempt(1, nodes, [])
+            trace("plan/created", attempt=1, plan=plan_to_json(nodes))
             state.plan.nodes = _plan_record(nodes)
             if cfg.reasoning_enabled:
                 trace("reasoning/contract", tasks=[{
@@ -452,7 +400,7 @@ async def run_planned(
             if cfg.verification_enabled:
                 node_by_id = {node.id: node for node in nodes}
                 for round_index in range(cfg.max_verification_rounds + 1):
-                    verifier_prompt = ha.system_prompt(level, hp.VERIFY)
+                    verifier_prompt = ha.system_prompt(hp.VERIFY)
                     verifier_input = (
                         "User request:\n" + request
                         + "\n\nTask contracts:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
@@ -501,9 +449,7 @@ async def run_planned(
             #    5. Output check, <=1 revision, in the writer's own chat.
             writer_tools = make_registry(ha.WRITER_TOOLS, None, None) if options else ToolRegistry()
             writer_session = SessionLog()
-            writer_prompt = ha.system_prompt(
-                level,
-                hp.DECIDE,
+            writer_prompt = ha.system_prompt(hp.DECIDE,
                 hp.MULTIPLE_CHOICE if options else "",
                 state.input.output_format,
             )

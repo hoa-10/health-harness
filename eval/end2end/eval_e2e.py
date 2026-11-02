@@ -136,8 +136,7 @@ async def server_up(provider) -> bool:
         return False
 
 
-def ablation_config(name: str, *, max_parallel: int = 1,
-                    literature_search: bool = True) -> RunConfig:
+def ablation_config(name: str, *, max_parallel: int = 1) -> RunConfig:
     """Build one frozen loop protocol; data tools and task routing stay identical."""
     modes = {
         "legacy": (False, False, False),
@@ -152,7 +151,6 @@ def ablation_config(name: str, *, max_parallel: int = 1,
         raise ValueError(f"unknown protocol {name!r}; choose one of {', '.join(modes)}") from error
     return RunConfig(
         max_parallel=max_parallel,
-        literature_search=literature_search,
         output_policy=False,
         reasoning_enabled=reasoning,
         verification_enabled=verification,
@@ -202,9 +200,9 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
                       routing: str = "lead") -> dict:
     t = time.time()
     # The lead plans every request; saved router results are historical data only.
-    config = ablation_config(protocol, max_parallel=inner_parallel, literature_search=not offline)
+    config = ablation_config(protocol, max_parallel=inner_parallel)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
-                         routing=routing, config=config)
+                         config=config)
     s = res.state
     if traces_dir is not None:
         write_trace(traces_dir, row, s, [{"stage": e.stage, **e.data} for e in res.session.events
@@ -477,7 +475,7 @@ async def main() -> None:
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--rerun-failed", action="store_true",
                     help="run again every (question, mode) whose saved result has no answer; the new result replaces it")
-    ap.add_argument("--offline", action="store_true", help="disable literature search")
+    ap.add_argument("--offline", action="store_true", help="no effect (kept for old commands; literature search was removed)")
     ap.set_defaults(routing="lead")
     ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "verify_repair", "full"),
                     default="legacy", help="loop ablation; use a separate --results file for each protocol")

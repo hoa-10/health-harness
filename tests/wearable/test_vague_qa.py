@@ -10,7 +10,7 @@ from dsh_py.wearable import WearableBundle, parse_wearable_input
 from dsh_py.wearable import analysis as an
 from eval.vague_qa.score import best_iou, iou, op_match, score
 from scripts import run_vague_qa
-from scripts.run_vague_qa import BENCHMARK_PROTOCOL, OUT, TIER, task_text
+from scripts.run_vague_qa import BENCHMARK_PROTOCOL, OUT, task_text
 
 
 def _bundle() -> WearableBundle:
@@ -22,7 +22,6 @@ def _bundle() -> WearableBundle:
 def test_neutral_harmness_run_uses_an_isolated_result_file():
     assert BENCHMARK_PROTOCOL == "harmness_neutral_tools_v2"
     assert OUT.name == "results_neutral_tools.jsonl"
-    assert TIER is None  # lead decides SELF/PLAN; no external router
 
 
 def test_runtime_environment_can_select_iteracompute(monkeypatch):
@@ -114,9 +113,9 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
 
     async def complete(self, req):
         system = req.messages[0]["content"]
-        if "You are the planner" in system:
+        if "You are the lead agent" in system:
             reply = json.dumps({"tasks": [{"id": "activity", "agent": "activity_agent", "depends_on": [],
-                                            "instructions": "Answer the request.",
+                                            "question": "Answer the request.", "rationale": "it answers it",
                                             "must_report": ["a supported conclusion"]}]})
         elif "All tasks of the validated plan have finished" in system:
             seen["writer_prompt"] = json.dumps(req.messages, ensure_ascii=False)
@@ -132,9 +131,9 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
     rows = [{"user_id": 1, "date": date(2025, 3, d), "steps": 1000.0 * d} for d in range(1, 11)]
     item = {"id": "x", "user_id": 1, "today": "2025-03-05", "question": "Hôm qua tôi đi bao nhiêu bước?",
             "options": {"A": "4.000 bước", "B": "5.000 bước"}}
-    result = await runner.run_task(task_text(item, rows), provider=fake_provider(), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(task_text(item, rows), provider=fake_provider(), workspace=tmp_path,
                                    now=datetime(2025, 3, 5, 9, 0), data_window=False, output_format="METRIC: x")
     assert {"query_metric", "compare_ranges", "trend_range"} <= set(seen["tools"])
-    assert "METRIC: x" in seen["system"] and "Analysis window" not in seen["prompt"]
+    assert "METRIC: x" in seen["writer_prompt"] and "Analysis window" not in seen["prompt"]
     assert "2025-03-05 09:00" in seen["prompt"] and "steps=" not in seen["prompt"].lower().replace(" ", "")
     assert result.state.choice == "A"

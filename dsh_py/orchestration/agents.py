@@ -3,9 +3,8 @@
 Each agent is one AgentSpec: what the planner is told it does, its own tools and the metrics
 those tools may touch (its domain is its permission); its system prompt is its file in
 prompts/specialists/ when it has one, else the shared ROLE. `run_agent` runs any of them on the
-engine core (engine/agent: ReactLoopAgent via run_subagent) with the run's effort level in
-front of its prompt. Easy and medium use the general agent directly; the hard planned pipeline
-(orchestration/planned.py) gives each task to the specialist selected by its planner.
+engine core (engine/agent: ReactLoopAgent via run_subagent); the planned pipeline
+(orchestration/planned.py) gives each task to the agent the lead chose for it.
 
 A worker replies in plain text (`parse_worker_reply`); the tool results it got are collected
 by code (`tool_facts`), which is what the numbers of the final answer are checked against.
@@ -25,7 +24,7 @@ from dsh_py.engine.session.log import SessionLog
 from dsh_py.engine.system_prompt import SystemPromptAssembly
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.orchestration.subagent_registry import AgentSpec, SubagentRegistry
-from dsh_py.prompts import ANALYSIS, LEVELS, ROLE, SAFETY, SPECIALIST_METHOD
+from dsh_py.prompts import ANALYSIS, ROLE, SAFETY, SPECIALIST_METHOD
 from dsh_py.wearable import ALL_METRICS, DOMAINS, GROUPS
 
 _A, _B = (GROUPS[g] for g in "AB")
@@ -68,27 +67,15 @@ SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",
     (*_A, "run_python", "make_chart"), ALL_METRICS))
-SUBAGENTS.register("general_agent", AgentSpec(
-    "Handles a small, direct wearable-data question with a focused measurement.",
-    (*_A, *_B, *SEGMENTS, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS,
-    planner_visible=False, plan_allowed=False))
 
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.
 AGENTS = SUBAGENTS.mapping
 SPECIALISTS = ("activity_agent", "sleep_agent", "cardio_agent")   # share the analysis tools (SPECIALIST_METHOD)
-GENERAL = "general_agent"
 WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker evidence
 
-# Hard convergence budgets for direct turns and planned workers. The final hard writer gets no tools.
-LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
-    "easy": LoopBudget(max_steps=4, max_tool_calls=3, max_tool_errors=1, max_no_progress_steps=1),
-    "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),
-    "hard": LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2),
-}
+# Hard convergence budget for planned workers. The final writer gets no tools.
 WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
-# Compatibility for callers that display the old setting.
-LEVEL_STEPS: dict[str, int] = {level: budget.max_steps or 1 for level, budget in LEVEL_LOOP_BUDGETS.items()}
 
 _NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*")
 
@@ -105,12 +92,11 @@ def agent_prompt(name: str) -> str:
     return text
 
 
-def system_prompt(level: str | None, prompt: str, *sections: str,
-                  include_analysis: bool = True) -> SystemPromptAssembly:
-    """Level first (how much to do), then the role's own prompt, the safety rules and any
-    further sections (a task contract, the multiple-choice rule, the clock)."""
+def system_prompt(prompt: str, *sections: str, include_analysis: bool = True) -> SystemPromptAssembly:
+    """The role's own prompt, the safety rules and any further sections (a task contract,
+    the multiple-choice rule, the clock)."""
     sp = SystemPromptAssembly()
-    for order, text in enumerate(((LEVELS[level] if level else ""), prompt, SAFETY,
+    for order, text in enumerate((prompt, SAFETY,
                                   (ANALYSIS if include_analysis else ""), *sections)):
         if text:
             sp.register_section(f"s{order}", order, text)
@@ -121,38 +107,33 @@ def system_prompt(level: str | None, prompt: str, *sections: str,
 MakeRegistry = Callable[[tuple[str, ...], "str | None", "tuple[str, ...] | None"], ToolRegistry]
 
 
-async def run_agent(name: str, level: str | None, message: str, llm: LlmCallable, make_registry: MakeRegistry,
+async def run_agent(name: str, message: str, llm: LlmCallable, make_registry: MakeRegistry,
                     *sections: str, node_id: str | None = None, session: SessionLog | None = None) -> SubagentResult:
-    """Run agent `name` on the engine core at `level`: its spec gives its prompt, tools and metric
+    """Run agent `name` on the engine core: its spec gives its prompt, tools and metric
     scope; `message` is its input (the user's request, or a task of the plan); `sections` are added
     to its system prompt. With `node_id` its tools write only under work/<node_id>/; with `session`
     its events go into that log instead of a new one."""
     spec = SUBAGENTS.get(name)
-    budget = replace(LEVEL_LOOP_BUDGETS[level] if level else WORKER_BUDGET,
+    budget = replace(WORKER_BUDGET,
                      max_context_tokens=getattr(llm, "context_window", None))
     return await run_subagent(message, llm, registry=make_registry(spec.tools, node_id, spec.metrics),
-                              system_prompt=system_prompt(level, agent_prompt(name), *sections),
+                              system_prompt=system_prompt(agent_prompt(name), *sections),
                               loop_budget=budget, session=session)
 
 
-def planner_catalog(literature_search: bool = True) -> dict[str, str]:
-    """The agents the planner is told about: name -> role; general_agent is never planned."""
-    return {
-        item["name"]: item["role"]
-        for item in SUBAGENTS.render_structured(
-            view="planner", literature_search=literature_search,
-        )
-    }
+def planner_catalog() -> dict[str, str]:
+    """The agents the lead is told about: name -> role."""
+    return {item["name"]: item["role"] for item in SUBAGENTS.render_structured(view="planner")}
 
 
-def plannable(literature_search: bool = True) -> list[str]:
+def plannable() -> list[str]:
     """Agents a plan may use: every agent with a role."""
-    return list(SUBAGENTS.list(view="plan", literature_search=literature_search))
+    return list(SUBAGENTS.list(view="plan"))
 
 
-def catalog_text(literature_search: bool = True) -> str:
+def catalog_text() -> str:
     """Compact planner-facing Markdown: capabilities only, never tool or metric identifiers."""
-    return SUBAGENTS.render_markdown(view="planner", literature_search=literature_search)
+    return SUBAGENTS.render_markdown(view="planner")
 
 
 def tools_called(events: Collection[Any]) -> list[str]:

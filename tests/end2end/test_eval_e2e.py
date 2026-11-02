@@ -28,11 +28,11 @@ from eval.end2end.run_ablation import controlled_environment
     ("full", True, True, True),
 ])
 def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verification, repair):
-    config = ablation_config(name, max_parallel=2, literature_search=False)
+    config = ablation_config(name, max_parallel=2)
 
     assert (config.reasoning_enabled, config.verification_enabled,
             config.semantic_repair_enabled) == (reasoning, verification, repair)
-    assert config.max_parallel == 2 and config.literature_search is False
+    assert config.max_parallel == 2
 
 
 def test_backend_trace_records_actual_successful_fallback_model():
@@ -96,7 +96,7 @@ async def test_eval_lead_does_not_pass_saved_tier(monkeypatch, tmp_path):
     monkeypatch.setattr("eval.end2end.eval_e2e.run_task", fake_task)
     record = await run_harness({"id": "q1", "question": "Q", "answer": "A", "tier": "hard"},
                                SimpleNamespace(name="test"), True, workspace=tmp_path, routing="lead")
-    assert "tier" not in seen and seen["routing"] == "lead"
+    assert "tier" not in seen and "routing" not in seen
     assert record["mode"] == "SELF" and record["assumptions"] == "none"
 
 

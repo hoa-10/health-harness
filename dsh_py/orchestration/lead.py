@@ -25,12 +25,12 @@ def plan_assumptions(text: str) -> str:
     return found.group(1).strip() if found and found.group(1).strip() else "none"
 
 
-def validate_lead_plan(text: str, max_tasks: int, literature_search: bool,
+def validate_lead_plan(text: str, max_tasks: int,
                        options: dict[str, str] | None = None) -> list[TaskNode]:
     task_blocks = re.findall(r"(?im)^\s*TASK:\s*", text)
     if task_blocks and len(re.findall(r"(?im)^\s*QUESTION:\s*\S", text)) < len(task_blocks):
         raise PlanError(["every task needs a QUESTION"])
-    nodes = parse_plan(text, ha.plannable(literature_search), max_tasks=max_tasks)
+    nodes = parse_plan(text, ha.plannable(), max_tasks=max_tasks)
     problems = agent_problems(nodes, options=options)
     for node in nodes:
         if not node.question:
@@ -52,11 +52,11 @@ def fallback_plan(request: str) -> list[TaskNode]:
                      question=question, rationale="no valid plan was produced; one task answers directly")]
 
 
-async def write_lead_plan(request: str, llm: Any, literature_search: bool, feedback: str = "") -> str:
+async def write_lead_plan(request: str, llm: Any, feedback: str = "") -> str:
     """One tool-free call: the lead reads the request and its context and replies with the plan."""
-    prompt = hp.LEAD.substitute(agents=ha.catalog_text(literature_search))
+    prompt = hp.LEAD.substitute(agents=ha.catalog_text())
     result = await run_subagent(request + feedback, llm,
-                                system_prompt=ha.system_prompt(None, prompt, include_analysis=False))
+                                system_prompt=ha.system_prompt(prompt, include_analysis=False))
     if result.stop_reason == "error":
         # the provider failed (after its own retries): not a bad plan, so no rewrite or fallback plan
         raise LeadUnavailable(f"lead stopped: {result.output[:300]}")

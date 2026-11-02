@@ -1,6 +1,5 @@
-"""Planned pipeline (medium / hard): planner-built DAG with an agent picked per task, plan
-validation, DAG scheduling, number grounding, node reply checks
-nodes, and full runs with scripted LLMs and a fake Jev."""
+"""Planned pipeline: the lead's DAG with an agent picked per task, plan validation, DAG
+scheduling, number grounding, node reply checks, and full runs with scripted LLMs."""
 
 from __future__ import annotations
 import asyncio
@@ -182,7 +181,7 @@ def role_of(system: str) -> str:
         return "verifier"
     if "All tasks of the validated plan have finished" in system:
         return "writer"
-    if "You are the planner" in system:
+    if "You are the lead agent" in system:
         return "planner"
     return "node"
 
@@ -221,7 +220,7 @@ def new_state(task: str, tmp_path, config: RunConfig) -> RunState:
     )
 
 
-async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k", level="hard", options=None):
+async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k", options=None):
     seen: list[tuple[str, str, str]] = []
     llm = scripted(script, seen)
     session = SessionLog()
@@ -229,8 +228,9 @@ async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k",
     state = new_state("Analyse my health this month", tmp_path, cfg)
     if options:
         state.input.data = WearableBundle(options=options)
-    await run_planned(state, level=level, session=session, planner_llm=llm, node_llm=llm, writer_llm=llm,
-                   make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg)
+    plan = parse_plan(script.pop("planner")[0], ha.plannable())   # the lead's plan, already validated
+    await run_planned(state, session=session, planner_llm=llm, node_llm=llm, writer_llm=llm,
+                      make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg, prepared_plan=plan)
     return state, session, seen
 
 
@@ -252,35 +252,27 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     assert [n["agent"] for n in res.plan.nodes] == ["activity_agent", "cardio_agent", "code_agent"]
     # Each node ran with the prompt of the agent the planner chose; its input is its task and contract.
     (steps_user, steps_sys), (_, heart_sys), (link_user, link_sys) = calls(seen, "node")
-    # Every role of the run opens with the run's effort level, then its own prompt.
-    hard = hp.LEVELS["hard"]
-    assert steps_sys.startswith(hard + "\n\nYou are activity_agent") and hp.SAFETY in steps_sys
-    assert heart_sys.startswith(hard + "\n\nYou are cardio_agent")
-    assert link_sys.startswith(hard + "\n\n" + hp.ROLE) and "8420" in link_user   # code_agent sees parents
+    # Every worker runs with its own agent prompt.
+    assert steps_sys.startswith("You are activity_agent") and hp.SAFETY in steps_sys
+    assert heart_sys.startswith("You are cardio_agent")
+    assert link_sys.startswith(hp.ROLE) and "8420" in link_user   # code_agent sees parents
     assert json.loads(steps_user)[0]["text"].startswith("TASK: Do steps.\nMUST REPORT:\n- mean daily steps")
-    assert all(sys.startswith(hard) for role in ("planner", "writer") for _, sys in calls(seen, role))
-    # The decision has a fresh role/session and receives only validated inputs, never the planner's system contract.
-    assert calls(seen, "writer")[0][1] != calls(seen, "planner")[0][1]
-    assert "Reply with the plan only" not in calls(seen, "writer")[0][1]
     assert "Analyse my health this month" in calls(seen, "writer")[0][0]
-    # The planner was shown the catalog.
-    assert "cardio_agent:" in calls(seen, "planner")[0][1]
     assert "61.4 bpm" in res.nodes["heart"].conclusion
     assert stages(session) == ["plan/created"] + ["node/attempt"] * 3 + ["merge", "output/checked", "done"]
-    assert res.budget.llm_calls == 5
+    assert res.budget.llm_calls == 4
 
 
 async def test_reasoning_flag_requires_a_rationale_and_success_check_then_forwards_them(tmp_path, monkeypatch):
     reasoned = {"tasks": [reasoned_task("heart", "cardio_agent")]}
     cfg = RunConfig(max_parallel=1, reasoning_enabled=True)
     res, session, seen = await run({
-        "planner": [json.dumps(ONE), json.dumps(reasoned)],
+        "planner": [json.dumps(reasoned)],
         "node": [node_reply(61.4)],
         "writer": ["Resting HR averaged 61.4 bpm."],
     }, tmp_path, monkeypatch, config=cfg)
 
     assert res.ok
-    assert "rationale is required" in calls(seen, "planner")[1][0]
     worker_input = calls(seen, "node")[0][0]
     assert "WHY THIS TASK MATTERS:" in worker_input
     assert "SUCCESS CHECK:" in worker_input
@@ -349,49 +341,6 @@ async def test_repair_reruns_tasks_that_depend_on_the_repaired_task(tmp_path, mo
     assert repair.data["nodes"] == ["heart"] and repair.data["rerun"] == ["heart", "link"]
 
 
-async def test_unknown_agent_triggers_replan(tmp_path, monkeypatch):
-    bad = {"tasks": [task("heart", "nutrition_agent")]}
-    res, session, seen = await run({
-        "planner": [json.dumps(bad), json.dumps(ONE)],
-        "node": [node_reply(61.4)],
-        "writer": ["Resting HR averaged 61.4 bpm."],
-    }, tmp_path, monkeypatch)
-    assert res.ok and res.plan.nodes[0]["agent"] == "cardio_agent"
-    assert "nutrition_agent" in calls(seen, "planner")[1][0]
-    assert stages(session)[:2] == ["plan/invalid", "plan/created"]
-
-
-async def test_answer_leakage_replan_uses_clean_context_instead_of_echoing_bad_plan(tmp_path, monkeypatch):
-    leaked = {"tasks": [task(
-        "heart", "cardio_agent", must=["Decide between option A and option B"],
-    )]}
-    res, session, seen = await run({
-        "planner": [json.dumps(leaked), json.dumps(ONE)],
-        "node": [node_reply(61.4)],
-        "writer": ["Resting HR averaged 61.4 bpm."],
-    }, tmp_path, monkeypatch, options={"A": "healthy pattern", "B": "adverse pattern"})
-
-    retry_prompt = calls(seen, "planner")[1][0]
-    assert res.ok and stages(session)[:2] == ["plan/invalid", "plan/created"]
-    assert "Decide between option A and option B" not in retry_prompt
-    assert "Do not delegate answer selection" in retry_prompt
-
-
-async def test_medium_level_plans_at_most_two_tasks_and_runs_at_its_level(tmp_path, monkeypatch):
-    three = {"tasks": [task("a", "activity_agent"), task("b", "sleep_agent"), task("c", "cardio_agent")]}
-    two = {"tasks": three["tasks"][:2]}
-    res, session, seen = await run({
-        "planner": [json.dumps(three), json.dumps(two)],
-        "node": [node_reply(8420, "steps"), node_reply(7.1, "h")],
-        "writer": ["8420 steps a day and 7.1 h of sleep."],
-    }, tmp_path, monkeypatch, level="medium")
-    assert res.ok and [n["id"] for n in res.plan.nodes] == ["a", "b"]
-    assert "plan must have 1-2 tasks, got 3" in calls(seen, "planner")[1][0]       # the re-plan got the reason
-    assert "at most 2 tasks" in calls(seen, "planner")[0][1]                         # and the planner was told
-    medium = hp.LEVELS["medium"]
-    assert all(sys.startswith(medium) for role in ("planner", "node", "writer") for _, sys in calls(seen, role))
-
-
 async def test_node_retry_then_success(tmp_path, monkeypatch):
     res, _, seen = await run({
         "planner": [json.dumps(ONE)],
@@ -439,8 +388,9 @@ async def test_numbers_from_the_pasted_data_are_not_allowed(tmp_path, monkeypatc
                     "writer": ["Resting HR was 77 bpm.", "Resting HR was 77 bpm."]}, seen)
     cfg = RunConfig(max_parallel=1)
     res = new_state("How is my heart?\n2026-10-01: RHR=77", tmp_path, cfg)
-    await run_planned(res, level="hard", session=SessionLog(), planner_llm=llm, node_llm=llm, writer_llm=llm,
-                   make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg)
+    await run_planned(res, session=SessionLog(), planner_llm=llm, node_llm=llm, writer_llm=llm,
+                      make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg,
+                      prepared_plan=parse_plan(json.dumps(ONE), ha.plannable()))
     assert not res.ok and "77" in res.failure
 
 
@@ -452,11 +402,6 @@ async def test_unsafe_answer_fixed_by_revision(tmp_path, monkeypatch):
     }, tmp_path, monkeypatch, jev=fake_jev({"safe": 1}))
     assert res.ok and res.answer == "Resting HR averaged 61.4 bpm."
     assert "automatic review rejected" in calls(seen, "writer")[1][0]
-
-
-async def test_invalid_plan_twice_is_failure(tmp_path, monkeypatch):
-    res, _, _ = await run({"planner": ["not json", '{"tasks": []}']}, tmp_path, monkeypatch)
-    assert not res.ok and "no valid plan" in res.failure
 
 
 async def test_llm_budget_exhaustion_is_failure(tmp_path, monkeypatch):
@@ -516,33 +461,9 @@ def test_deterministic_output_gate_blocks_diagnosis_and_prescription_without_a_j
     assert deterministic_output_problems("Resting heart rate averaged 61.4 bpm.", allowed) == []
 
 
-async def test_hard_tier_uses_the_planned_pipeline(tmp_path, monkeypatch):
-    tier = "hard"
-    seen: list = []
-    llm = scripted({"planner": [json.dumps(ONE)], "node": [node_reply(61.4)],
-                    "writer": ["Resting HR averaged 61.4 bpm."]}, seen)
-    models: list[str] = []
-
-    async def complete(self, req: LlmRequest):
-        models.append(req.model)
-        return await llm(req.messages, req.tools, req.signal)
-
-    async def classify(task, key, **kw):
-        return RouteDecision(tier=tier, jev_tier=tier, probabilities={tier: 1.0})
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("Analyse my health this month", provider=fake_provider(),
-                                   tier="hard", workspace=tmp_path)
-    assert result.tier == tier and result.error is None
-    assert result.answer == "Resting HR averaged 61.4 bpm." and result.state.ok
-    assert result.state.plan.nodes[0]["agent"] == "cardio_agent"
-    m = TEST_MODELS
-    assert models == [m[tier], m["node"], m[tier]]     # planner, worker, decision
-    assert all(sys.startswith(hp.LEVELS[tier]) for _, _, sys in seen)   # every role runs at the routed level
-
-
 async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_path, monkeypatch):
-    plan = {"tasks": [task("steps", "activity_agent"), task("link", "code_agent", ["steps"])]}
+    plan = {"tasks": [{**task("steps", "activity_agent"), "question": "Do steps.", "rationale": "steps"},
+                      {**task("link", "code_agent", ["steps"]), "question": "Do link.", "rationale": "link"}]}
     wearable = make_input({"Steps": daily(60, lambda i: 6000 + 50 * i), "RHR": daily(60, lambda i: 60 + i % 5)})
     tools_seen: dict[str, set[str]] = {}
     tool_results: dict[str, str] = {}
@@ -569,11 +490,8 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
         tool_results[node] = json.dumps(last["content"])
         return text(node_reply(8420, "steps"))
 
-    async def classify(task, key, **kw):
-        return RouteDecision(tier="hard", jev_tier="hard", probabilities={"hard": 1.0})
-
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task(wearable, provider=fake_provider(), tier="hard", workspace=tmp_path)
+    result = await runner.run_task(wearable, provider=fake_provider(), workspace=tmp_path)
 
     assert result.state.ok, result.error
     assert tools_seen["steps"] == set(ha.AGENTS["activity_agent"].tools)         # its own tool set
@@ -602,7 +520,7 @@ async def test_state_records_plan_nodes_judges_and_budget(tmp_path, monkeypatch)
     assert res.nodes["heart"].question == "Do heart." and "61.4 bpm" in res.nodes["heart"].conclusion
     # output reviews, no warnings, budget
     assert len(res.judges) == 1 and res.judges[0]["problems"] == [] and res.warnings == []
-    assert res.budget.llm_calls == 5 and res.budget.cost == 0  # no external output judge
+    assert res.budget.llm_calls == 4 and res.budget.cost == 0  # no external output judge
 
 
 async def test_state_marks_unfinished_nodes_failed_when_the_run_fails(tmp_path, monkeypatch):
@@ -610,7 +528,7 @@ async def test_state_marks_unfinished_nodes_failed_when_the_run_fails(tmp_path, 
         "planner": [json.dumps(PLAN)],
         "node": [node_reply(61.4)] * 6,
         "writer": ["x"],
-    }, tmp_path, monkeypatch, config=RunConfig(max_llm_calls=2, max_parallel=1))
+    }, tmp_path, monkeypatch, config=RunConfig(max_llm_calls=1, max_parallel=1))
     assert not res.ok and "budget" in res.failure
     statuses = {n.id: n.status for n in res.nodes.values()}
     assert statuses["steps"] == "done"                        # finished before the budget ran out
@@ -676,16 +594,6 @@ def test_question_tasks_and_worker_conclusions():
     assert ha.parse_worker_reply("x\nMissing: No HRV records")["missing"] == ["No HRV records"]
 
 
-def test_hard_workers_get_more_tool_room_and_a_prompt_that_keeps_them_focused():
-    """Hard tasks combine several measurements, so a worker may need more calls than a medium answer; the
-    prompt makes the larger budget a ceiling, not a target."""
-    hard, medium = ha.LEVEL_LOOP_BUDGETS["hard"], ha.LEVEL_LOOP_BUDGETS["medium"]
-    assert hard.max_tool_calls >= 10 and hard.max_steps >= 8
-    assert hard.max_tool_calls > medium.max_tool_calls
-    prompt = hp.LEVELS["hard"]
-    assert "When to stop" in prompt and "ceiling, not a target" in prompt
-
-
 def test_plan_rejects_a_task_asking_an_agent_for_metrics_outside_its_scope():
     from dsh_py.orchestration.planned import agent_problems
     nodes = parse_plan(json.dumps({"tasks": [
@@ -697,8 +605,3 @@ def test_plan_rejects_a_task_asking_an_agent_for_metrics_outside_its_scope():
     assert not any("'steps'" in p for p in problems)
 
 
-def test_planner_reasons_silently_and_replies_with_the_plan_format_only():
-    """A planner that writes its reasoning out spends its output budget before the first task."""
-    prompt = hp.PLANNER.template
-    assert "silently" in prompt and "before writing the plan" not in prompt
-    assert "Your reply starts with the first TASK: line" in prompt

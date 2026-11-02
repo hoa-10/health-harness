@@ -1,4 +1,4 @@
-"""Provider behavior and explicit-tier execution policies."""
+"""Provider behavior and runner behavior around the lead's plan."""
 
 from __future__ import annotations
 import json
@@ -44,60 +44,6 @@ async def test_openrouter_stream_reasoning_cost_model_and_midstream_error():
 
 def _text(t: str) -> LlmResponse:
     return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": t}]})
-
-
-async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, monkeypatch):
-    calls = []
-    tier = "easy"
-
-    async def fake_classify(task, key, **kw):
-        return RouteDecision(tier=tier, jev_tier=tier, probabilities={tier: 1.0})
-
-    async def fake_complete(self, req: LlmRequest):
-        system = req.messages[0]["content"]
-        calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []], "system": system,
-                      "max_tokens": req.max_tokens})
-        return _text("done")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("analyse", provider=fake_provider(), tier="easy", workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
-
-    assert result.tier == tier and result.answer == "done"
-    assert result.error is None
-    assert result.session[0].type == "route/decision"
-    executor = calls[0]
-    assert executor["model"] == TEST_MODELS[tier]
-    levels = runner.health_prompts.LEVELS
-    assert all(call["system"].startswith(levels[tier]) for call in calls)
-    assert all(levels[t] not in call["system"] for call in calls for t in levels if t != tier)
-    assert len(calls) == 1 and result.state.plan.nodes == []
-    assert "You are the planner" not in executor["system"]
-    assert executor["max_tokens"] == 512
-    assert "Do not narrate" in executor["system"]
-    node = result.state.nodes["direct"]
-    assert node.agent == "general_agent" and node.status == "done" and node.tools == []
-
-
-async def test_runner_medium_skips_planning_but_uses_medium_policy(tmp_path, monkeypatch):
-    calls = []
-
-    async def fake_complete(self, req: LlmRequest):
-        calls.append({"model": req.model, "tools": [t["name"] for t in req.tools or []],
-                      "system": req.messages[0]["content"], "max_tokens": req.max_tokens})
-        return _text("supported answer")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task("compare the periods", provider=fake_provider(), tier="medium",
-                                   workspace=tmp_path, config=RunConfig(output_policy=False))
-
-    assert result.state.ok and result.answer == "supported answer"
-    assert result.state.budget.llm_calls == 1 and result.state.plan.nodes == []
-    assert len(calls) == 1 and calls[0]["model"] == TEST_MODELS["medium"]
-    assert calls[0]["system"].startswith(runner.health_prompts.LEVELS["medium"])
-    assert calls[0]["max_tokens"] == 768
-    assert "You are the planner" not in calls[0]["system"]
-    assert result.state.nodes["direct"].agent == "general_agent"
 
 
 def test_providers(monkeypatch):
@@ -227,51 +173,6 @@ async def test_resilient_client_does_not_hide_nonretryable_request_errors(monkey
     assert calls == [primary.base_url]
 
 
-async def test_removed_jev_route_fails_before_executor_llm(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("LAYA_MODEL_PATH", raising=False)
-    executor_calls = []
-
-    async def complete(self, req):
-        executor_calls.append(1)
-        return _text("done")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    with pytest.raises(ValueError, match="Jev routing has been removed"):
-        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, routing="jev")
-    assert executor_calls == []
-
-
-async def test_easy_direct_run_fills_the_shared_run_state(tmp_path, monkeypatch):
-    async def complete(self, req):
-        return _text("done")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("How many steps today?", provider=fake_provider(), tier="easy", workspace=tmp_path)
-    state = result.state
-    assert state.input.tier == "easy" and state.input.task == "How many steps today?"
-    assert state.input.clock.startswith("Current local date and time")
-    assert state.answer == "done" and state.ok and state.budget.llm_calls == 1
-    assert state.plan.nodes == [] and list(state.nodes) == ["direct"] and state.withheld == ""
-
-
-async def test_easy_run_loop_budget_is_a_state_failure(tmp_path, monkeypatch):
-    async def complete(self, req):            # direct agent keeps calling the same tool forever
-        return LlmResponse(message={"role": "assistant", "content": [{
-            "type": "tool-call", "id": "c", "name": "get_window", "arguments": '{"metric": "steps"}'}]})
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task("loop", provider=fake_provider(), tier="easy", workspace=tmp_path,
-                                   config=runner.RunConfig(max_llm_calls=3))
-    # The first failure gets one bounded self-healing model turn. Repeating the
-    # exact failed call is then denied and the final call must conclude.
-    assert not result.state.ok and "direct agent stopped" in result.error
-    assert result.state.budget.llm_calls <= 3 and result.state.nodes["direct"].status == "failed"
-    # Both attempts remain in the audit trace; the second is denied by the
-    # repeated-call guard before the tool body can execute.
-    assert result.state.nodes["direct"].tools == ["get_window", "get_window"]
-
-
 async def test_runner_ignores_external_router_keys_and_uses_lead(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
     monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
@@ -313,25 +214,18 @@ async def test_runner_never_calls_external_router_even_with_keys(tmp_path, monke
     assert route_keys == []
 
 
-async def test_runner_rejects_removed_jev_route_even_with_keys(tmp_path, monkeypatch):
-    executor_calls = []
-
-    async def classify(task, key, **kw):
-        return RouteDecision(tier="medium", error="Jev failed; Laya failed")
-
-    async def complete(self, req):
-        executor_calls.append(1)
-        return _text("done")
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-
-    with pytest.raises(ValueError, match="Jev routing has been removed"):
-        await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, routing="jev")
-    assert executor_calls == []
-
-
 # --- answer completion and degradation ---------------------------------------------------------------------
+
+ONE_TASK = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "depends_on": [],
+                                  "question": "Measure mean rhr.", "rationale": "the answer rests on it"}]})
+
+
+def _role(req: LlmRequest) -> str:
+    system = req.messages[0]["content"]
+    return ("lead" if "You are the lead agent" in system else
+            "answer" if "You turn finished analysis into a multiple-choice answer" in system else
+            "writer" if "All tasks of the validated plan have finished" in system else "node")
+
 
 def _mc_task() -> str:
     from tests.fixtures import TEST_MODELS, fake_provider, daily, make_input
@@ -343,13 +237,13 @@ async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call
 
     async def fake_complete(self, req: LlmRequest):
         calls.append(req)
-        return _text("Mean RHR is 60 bpm." if len(calls) == 1 else "Answer: A")
+        return _text({"lead": ONE_TASK, "answer": "Answer: A"}.get(_role(req), "Mean RHR is 60 bpm."))
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
-    assert result.state.choice == "A" and len(calls) == 2
+    assert result.state.choice == "A" and [_role(c) for c in calls] == ["lead", "node", "writer", "answer"]
     last = json.dumps(calls[-1].messages)
     assert calls[-1].tools == [] and "Mean RHR is 60 bpm." in last and "=== SENSOR DATA" not in last
     assert any(getattr(e, "stage", "") == "answer/completed" for e in result.session)
@@ -363,30 +257,10 @@ async def test_answer_completion_never_guesses_without_findings(tmp_path, monkey
         return _text("")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
 
-    assert result.state.choice is None and len(calls) == 1
-
-
-async def test_failed_planner_degrades_to_direct_execution(tmp_path, monkeypatch):
-    systems = []
-
-    async def fake_complete(self, req: LlmRequest):
-        system = req.messages[0]["content"]
-        systems.append(system)
-        if "You are the planner" in system:
-            return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": "To determine"}]},
-                               finish_reason="max_tokens")
-        return _text("Answer: A\nMean RHR is 60 bpm.")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="hard", workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
-
-    assert result.state.choice == "A" and result.state.failure is None
-    assert "direct" in result.state.nodes
-    assert any(getattr(e, "stage", "") == "plan/degraded" for e in result.session)
+    assert result.state.choice is None and "answer" not in [_role(c) for c in calls]
 
 
 async def test_transient_provider_error_is_retried_once_on_the_same_model(monkeypatch):
@@ -530,13 +404,10 @@ def _thinking_provider():
 
 async def test_only_the_planner_and_the_writer_think(tmp_path, monkeypatch):
     seen = []
-    plan = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "instructions": "Measure mean rhr.",
-                                  "must_report": ["mean rhr"], "depends_on": []}]})
+    plan = ONE_TASK
 
     async def fake_complete(self, req: LlmRequest):
-        system = req.messages[0]["content"]
-        role = ("planner" if "You are the planner" in system else
-                "writer" if "All tasks of the validated plan have finished" in system else "node")
+        role = {"lead": "planner"}.get(_role(req), _role(req))
         seen.append((role, self.extra_body.get("reasoning_effort"), req.max_tokens))
         if role == "planner":
             return _text(plan)
@@ -545,30 +416,19 @@ async def test_only_the_planner_and_the_writer_think(tmp_path, monkeypatch):
         return _text("CONCLUSION: mean rhr 60 bpm\nEVIDENCE: summarize rhr mean 60 bpm")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    await runner.run_task(_mc_task(), provider=_thinking_provider(), tier="hard", workspace=tmp_path,
+    await runner.run_task(_mc_task(), provider=_thinking_provider(), workspace=tmp_path,
                           config=RunConfig(output_policy=False))
     by_role = {role: (effort, cap) for role, effort, cap in seen}
     assert by_role["planner"] == ("low", 2048 + 4096) and by_role["writer"] == ("low", 2048 + 4096)
     assert by_role["node"] == ("none", 2048)
 
 
-async def test_direct_answers_do_not_think(tmp_path, monkeypatch):
-    seen = []
-
-    async def fake_complete(self, req: LlmRequest):
-        seen.append((self.extra_body.get("reasoning_effort"), req.max_tokens))
-        return _text("Answer: A\nMean RHR 60 bpm.")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    await runner.run_task(_mc_task(), provider=_thinking_provider(), tier="easy", workspace=tmp_path,
-                          config=RunConfig(output_policy=False))
-    assert seen and all(effort == "none" and cap == 512 for effort, cap in seen)
-
-
 async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, monkeypatch):
     calls = []
 
     async def fake_complete(self, req: LlmRequest):
+        if _role(req) == "lead":
+            return _text(ONE_TASK)
         calls.append(req)
         if len(calls) == 1:
             return LlmResponse(message={"role": "assistant", "content": [
@@ -576,9 +436,9 @@ async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, 
         return _text("Answer: A\nMean RHR 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
-    trace = result.state.nodes["direct"].trace
+    trace = result.state.nodes["rhr"].trace
     call = next(t for t in trace if "call" in t)
     assert call["call"] == "summarize" and '"rhr"' in call["args"]
     assert any("result" in t and '"mean"' in t["result"] for t in trace)
@@ -592,6 +452,8 @@ async def test_run_python_really_executes_on_the_users_data(tmp_path, monkeypatc
     code = "import json; d = json.load(open('data.json')); print(round(sum(d['rhr'].values()) / len(d['rhr']), 1))"
 
     async def fake_complete(self, req: LlmRequest):
+        if _role(req) == "lead":
+            return _text(ONE_TASK.replace("cardio_agent", "code_agent"))
         calls.append(req)
         if len(calls) == 1:
             return LlmResponse(message={"role": "assistant", "content": [
@@ -599,9 +461,9 @@ async def test_run_python_really_executes_on_the_users_data(tmp_path, monkeypatc
         return _text("Answer: A\nMean RHR 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), tier="easy", workspace=tmp_path,
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
-    output = next(t["result"] for t in result.state.nodes["direct"].trace if "result" in t)
+    output = next(t["result"] for t in result.state.nodes["rhr"].trace if "result" in t)
     assert '"exit_code": 0' in output and "60.0" in output
 
 

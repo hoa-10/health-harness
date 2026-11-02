@@ -42,16 +42,11 @@ def test_registry_views_centralize_planner_visibility_and_runtime_permission():
     registry.register("visible", spec("Visible role."))
     registry.register("dashboard", spec("Dashboard role.", planner_visible=False))
     registry.register(
-        "evidence", spec("Evidence role.", requires_literature=True),
-    )
-    registry.register(
         "general", spec("Internal role.", planner_visible=False, plan_allowed=False),
     )
 
-    assert registry.list(view="planner") == ("visible", "evidence")
-    assert registry.list(view="planner", literature_search=False) == ("visible",)
-    assert registry.list(view="plan") == ("visible", "dashboard", "evidence")
-    assert registry.list(view="plan", literature_search=False) == ("visible", "dashboard")
+    assert registry.list(view="planner") == ("visible",)
+    assert registry.list(view="plan") == ("visible", "dashboard")
 
 
 def test_model_facing_renderers_expose_roles_but_not_metrics_or_tools():

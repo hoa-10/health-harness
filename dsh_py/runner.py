@@ -4,9 +4,9 @@
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=iteracompute())
     # or a model served by llama-server (e.g. on the HPC)
     result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=local_qwen())
-    print(result.tier, result.answer)
+    print(result.answer)
 
-An explicit tier remains available for controlled ablations. Every policy writes into one RunState.
+Every run writes into one RunState.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from typing import Collection
 
 from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
-from dsh_py.orchestration.direct import run_direct
 from dsh_py.orchestration.dag import PlanError
 from dsh_py.orchestration.lead import (LeadUnavailable, fallback_plan, plan_assumptions, validate_lead_plan,
                                        write_lead_plan)
@@ -85,7 +84,6 @@ async def run_task(
     task: str,
     *,
     provider: LlmProvider,
-    tier: str | None = None,
     workspace: str | os.PathLike[str] | None = None,
     sandbox: SandboxMode = "workspace-write",
     config: RunConfig | None = None,
@@ -94,7 +92,6 @@ async def run_task(
     now: datetime | None = None,
     data_window: bool = True,
     output_format: str = "",
-    routing: str | None = None,
 ) -> TaskResult:
     """`now` sets the agent's clock (default: the machine's), e.g. the `today` of a benchmark question.
     data_window=False describes the daily records without the 28-day analysis window (questions about any
@@ -102,15 +99,6 @@ async def run_task(
 
     if not task.strip():
         raise ValueError("task is empty")
-    if routing == "jev":
-        raise ValueError("Jev routing has been removed; use the lead agent")
-    routing = routing or ("tier" if tier is not None else "lead")
-    if routing not in {"lead", "tier"}:
-        raise ValueError("routing must be 'lead' or 'tier'")
-    if routing == "tier" and tier is None:
-        raise ValueError("tier routing requires an explicit tier")
-    if tier is not None and tier not in {"easy", "medium", "hard"}:
-        raise ValueError("tier must be easy, medium, or hard")
     python_dir = python_dir or os.environ.get("DSH_PYTHON_DIR")
     shell_env: dict[str, str] = {}
     if python_dir:
@@ -129,18 +117,14 @@ async def run_task(
 
     def role_llm(role: str, thinking: bool = False):
         # Only the planner and the final writer think: they make the decisions; tool-calling steps and
-        # direct answers run without hidden reasoning, which costs most of a thinking model's time.
+        # workers run without hidden reasoning, which costs most of a thinking model's time.
         return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role), thinking=thinking)
 
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
 
-    # The tool-free lead plans every request as a DAG sized to it. An explicit tier is retained
-    # only for controlled ablations; no external router is consulted.
-    if routing == "lead":
-        decision_data = {"tier": "lead", "model": "lead", "forced": False}
-    else:
-        decision_data = {"tier": tier, "model": "explicit-tier", "forced": True}
+    # The tool-free lead plans every request as a DAG sized to it.
+    decision_data = {"tier": "lead", "model": "lead", "forced": False}
     session.append("route/decision", decision_data)
     state = RunState(
         input=RunInput(task=task, clock=health_prompts.clock_note(now), workspace=str(root), decision=decision_data,
@@ -183,74 +167,44 @@ async def run_task(
             registry.register(definition)
         return registry
 
-    # 2. Routing selects an execution policy as well as effort. Small requests
-    # avoid planner and writer round trips; only hard requests pay for a plan.
-    if routing == "lead":
-        # The lead only thinks and plans (no tools); every request runs as a DAG sized to it.
-        request = f"{model_input}\n\n{state.input.clock}"
-        options = getattr(bundle, "options", None) or {}
-        lead_llm = budget.wrap(role_llm("hard", thinking=True))
-        nodes, feedback = None, ""
-        for attempt in (1, 2):
-            try:
-                plan_text = await write_lead_plan(request, lead_llm, cfg.literature_search, feedback)
-                state.assumptions = plan_assumptions(plan_text)
-                nodes = validate_lead_plan(plan_text, cfg.max_tasks, cfg.literature_search, options)
-                break
-            except LeadUnavailable as error:
-                state.failure = str(error)
-                break
-            except PlanError as error:
-                session.append("pipeline/step", {"stage": "plan/invalid", "data": {
-                    "attempt": attempt, "problems": error.problems}})
-                feedback = ("\n\nYour previous plan was rejected: " + "; ".join(error.problems)
-                            + "\nReply with a corrected plan in the same format.")
-        if nodes is None and state.failure:
-            return TaskResult(state=state, session=session)
-        if nodes is None:
-            nodes = fallback_plan(model_input)
-            session.append("pipeline/step", {"stage": "plan/fallback", "data": {"tasks": len(nodes)}})
-        state.mode, state.mode_reason = "PLAN", f"{len(nodes)} task(s)"
-        session.append("pipeline/step", {"stage": "lead/plan", "data": {
-            "tasks": len(nodes), "assumptions": state.assumptions}})
-        await run_planned(
-            state, level=None, session=session,
-            planner_llm=lead_llm, node_llm=role_llm("node"),
-            writer_llm=role_llm("hard", thinking=True),
-            verifier_llm=role_llm("hard"), make_registry=make_registry,
-            config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-            prepared_plan=nodes,
-        )
-    elif tier in {"easy", "medium"}:
-        await run_direct(
-            state,
-            level=tier,
-            session=session,
-            llm=role_llm(tier),
-            make_registry=make_registry,
-        )
-    else:
-        await run_planned(
-            state,
-            level=tier,
-            session=session,
-            planner_llm=role_llm(tier, thinking=True),
-            node_llm=role_llm("node"),
-            writer_llm=role_llm(tier, thinking=True),
-            verifier_llm=role_llm(tier),
-            make_registry=make_registry,
-            # Never send more concurrent requests than the backend serves (llama-server -np 1).
-            config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-        )
-        if state.failure and not state.nodes:
-            # No task ran (the plan itself failed): a smaller policy still answers instead of nothing.
-            session.append("pipeline/step", {"stage": "plan/degraded", "data": {"failure": state.failure}})
-            state.failure = None
-            await run_direct(state, level="medium", session=session, llm=role_llm("medium"),
-                             make_registry=make_registry)
+    # The lead only thinks and plans (no tools); every request runs as a DAG sized to it.
+    request = f"{model_input}\n\n{state.input.clock}"
+    options = getattr(bundle, "options", None) or {}
+    lead_llm = budget.wrap(role_llm("hard", thinking=True))
+    nodes, feedback = None, ""
+    for attempt in (1, 2):
+        try:
+            plan_text = await write_lead_plan(request, lead_llm, feedback)
+            state.assumptions = plan_assumptions(plan_text)
+            nodes = validate_lead_plan(plan_text, cfg.max_tasks, options)
+            break
+        except LeadUnavailable as error:
+            state.failure = str(error)
+            break
+        except PlanError as error:
+            session.append("pipeline/step", {"stage": "plan/invalid", "data": {
+                "attempt": attempt, "problems": error.problems}})
+            feedback = ("\n\nYour previous plan was rejected: " + "; ".join(error.problems)
+                        + "\nReply with a corrected plan in the same format.")
+    if nodes is None and state.failure:
+        return TaskResult(state=state, session=session)
+    if nodes is None:
+        nodes = fallback_plan(model_input)
+        session.append("pipeline/step", {"stage": "plan/fallback", "data": {"tasks": len(nodes)}})
+    state.mode, state.mode_reason = "PLAN", f"{len(nodes)} task(s)"
+    session.append("pipeline/step", {"stage": "lead/plan", "data": {
+        "tasks": len(nodes), "assumptions": state.assumptions}})
+    await run_planned(
+        state, session=session,
+        planner_llm=lead_llm, node_llm=role_llm("node"),
+        writer_llm=role_llm("hard", thinking=True),
+        verifier_llm=role_llm("hard"), make_registry=make_registry,
+        config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
+        prepared_plan=nodes,
+    )
     state.choice = _choice(state)
     if state.choice is None:
-        await _complete_answer(state, session, budget.wrap(role_llm("hard" if routing == "lead" else tier)))
+        await _complete_answer(state, session, budget.wrap(role_llm("hard")))
     return TaskResult(state=state, session=session)
 
 

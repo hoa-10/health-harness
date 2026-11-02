@@ -24,7 +24,6 @@ class AgentSpec:
     prompt_file: bool = False
     planner_visible: bool = True
     plan_allowed: bool = True
-    requires_literature: bool = False
 
 
 class SubagentRegistryError(ValueError):
@@ -73,15 +72,12 @@ class SubagentRegistry:
         self,
         *,
         view: CatalogView = "all",
-        literature_search: bool = True,
     ) -> tuple[str, ...]:
         """List names in deterministic registration order for one audience."""
         if view not in ("all", "planner", "plan"):
             raise ValueError(f"unknown catalog view {view!r}")
         names: list[str] = []
         for name, spec in self._agents.items():
-            if spec.requires_literature and not literature_search:
-                continue
             if view == "planner" and not spec.planner_visible:
                 continue
             if view == "plan" and not spec.plan_allowed:
@@ -93,22 +89,20 @@ class SubagentRegistry:
         self,
         *,
         view: CatalogView = "planner",
-        literature_search: bool = True,
     ) -> str:
         """Render the compact capability catalog placed in the planner prompt."""
         return "\n".join(
             f"- {name}: {self.get(name).role}"
-            for name in self.list(view=view, literature_search=literature_search)
+            for name in self.list(view=view)
         )
 
     def render_structured(
         self,
         *,
         view: CatalogView = "planner",
-        literature_search: bool = True,
     ) -> list[dict[str, str]]:
         """Render safe structured catalog data for validation, logs, and judges."""
         return [
             {"name": name, "role": self.get(name).role}
-            for name in self.list(view=view, literature_search=literature_search)
+            for name in self.list(view=view)
         ]

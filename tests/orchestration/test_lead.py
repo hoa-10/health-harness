@@ -35,7 +35,7 @@ def test_lead_prompt_is_one_mode_generic_and_explains_dag_execution():
     assert "same time" in lowered and "wait" in lowered                    # parallel vs dependent tasks
     assert "one task" in lowered                                           # plan size fits the request
     assert not [tool for tool in WEARABLE_TOOLS if tool in template]       # tools describe themselves
-    rendered = hp.LEAD.substitute(agents=ha.catalog_text(False))
+    rendered = hp.LEAD.substitute(agents=ha.catalog_text())
     assert "$agents" not in rendered and "activity_agent" in rendered
 
 
@@ -99,14 +99,14 @@ async def test_parallel_and_dependent_tasks_reach_the_dag(tmp_path, monkeypatch)
 ])
 def test_lead_plan_rejects_invalid_tasks(tail, problem):
     with pytest.raises(PlanError, match=problem):
-        validate_lead_plan("TASK: finding\n" + tail, 5, False)
+        validate_lead_plan("TASK: finding\n" + tail, 5)
 
 
 def test_lead_plan_enforces_configured_task_limit():
     blocks = "\n".join(f"TASK: task_{i}\nAGENT: activity_agent\nQUESTION: Find pattern {i}.\n"
                        f"PURPOSE: Explain finding {i}." for i in range(6))
     with pytest.raises(PlanError, match="1-5 tasks"):
-        validate_lead_plan(blocks, 5, False)
+        validate_lead_plan(blocks, 5)
 
 
 def test_fallback_plan_is_still_a_plan():
@@ -138,16 +138,10 @@ async def test_invalid_plan_is_rewritten_once_then_a_one_task_fallback_plan_runs
     assert any(e.type == "pipeline/step" and e.stage == "plan/fallback" for e in result.session.events)
 
 
-@pytest.mark.asyncio
-async def test_legacy_jev_routing_is_not_available(tmp_path):
-    with pytest.raises(ValueError, match="Jev routing has been removed"):
-        await run_task("Summarize this", provider=fake_provider(), routing="jev", workspace=tmp_path)
-
-
 def test_markdown_emphasis_around_an_agent_name_is_ignored():
     plan = ("TASK: quant_activity\n**AGENT:** ** activity_agent**\nDEPENDS ON: none\n"
             "QUESTION: Measure movement.\nPURPOSE: It answers the request.")
-    nodes = validate_lead_plan(plan, 5, False)
+    nodes = validate_lead_plan(plan, 5)
     assert nodes[0].agent == "activity_agent"
 
 
@@ -157,7 +151,7 @@ def test_bold_labels_and_long_task_ids_still_parse():
             "**TASK: interpretation_of_the_spearman_lead_lag_result**\n**AGENT:** clinical_agent\n"
             "**DEPENDS ON:** spearman_lead_lag_steps_active_burn_over_window\n"
             "**QUESTION:** Explain the relationship.\n**PURPOSE:** It frames the answer.")
-    first, second = validate_lead_plan(plan, 5, False)
+    first, second = validate_lead_plan(plan, 5)
     assert first.depends_on == () and second.depends_on == (first.id,) and len(first.id) <= 32
 
 

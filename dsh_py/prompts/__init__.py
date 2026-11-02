@@ -3,14 +3,11 @@
 Short prompts live here as constants; the long ones, which are edited on their own, stay as
 files loaded from dsh_py/prompts/*.md:
 
-    levels/        effort levels easy / medium / hard
-    hard/          the planned pipeline's planner, worker (node) and decision prompts
+    lead.md        the tool-free lead that writes the plan
+    hard/          the planned pipeline's worker (node), decision and verification prompts
     specialists/   the domain prompt of each specialist agent
-    evidence/      the evidence pipeline's judge
 
-The router's tier picks the level: LEVELS[tier] opens the system prompt of every agent that
-runs for the request (orchestration/agents.py). Prompts with placeholders are string.Template:
-fill them with `.substitute(name=...)`.
+Prompts with placeholders are string.Template: fill them with `.substitute(name=...)`.
 """
 
 from datetime import datetime
@@ -54,17 +51,6 @@ MULTIPLE_CHOICE = (
     "the data are insufficient only when the required records or calculation are genuinely unavailable. End your reply "
     "with a final line exactly in the form `Answer: <letter>`."
 )
-# Direct policies can be output-capped, so the machine-readable decision must
-# survive a truncated explanation. Hard synthesis keeps MULTIPLE_CHOICE above,
-# where the final line is produced by a dedicated writer.
-DIRECT_MULTIPLE_CHOICE = (
-    "This request is a multiple-choice question with options A-J; exactly one is correct. Decide from the "
-    "numeric tool evidence and compare every candidate that remains plausible. Choose an insufficient-data option "
-    "only when the required records or calculation are genuinely unavailable. Think it through before you reply; "
-    "the reply itself follows this template exactly. Begin your final response with a line exactly in the form "
-    "`Answer: <letter>`, then give at most two short sentences of evidence. Do not list every option or narrate "
-    "your reasoning in the reply."
-)
 
 # appended to the domain specialists' prompts (activity / sleep / cardio): how to use the shared analysis tools
 SPECIALIST_METHOD = (
@@ -77,9 +63,6 @@ SPECIALIST_METHOD = (
     "than estimating it."
 )
 
-# The effort level (how much to do), shared by every agent of a run: the easy agent, or the
-# planner, workers and decision of the planned pipeline (medium / hard).
-LEVELS: dict[str, str] = {tier: load(f"levels/{tier}") for tier in ("easy", "medium", "hard")}
 LEAD = Template(load("lead"))  # $agents
 
 
@@ -88,31 +71,12 @@ def clock_note(now: datetime | None = None) -> str:
     return f"Current local date and time: {(now or datetime.now()):%Y-%m-%d %H:%M (%A)}."
 
 
-# --- planned pipeline (medium / hard) ---------------------------------------
+# --- planned pipeline -------------------------------------------------------
 
-PLANNER = Template(load("hard/planner"))    # $agents, $max_tasks, $reasoning, $evidence
 NODE = Template(load("hard/node"))          # $node_id
 DECIDE = load("hard/decide")                # the planner deciding the final answer from the tasks' conclusions
 VERIFY = load("hard/verify")                # fresh-context evidence-ledger review
 
-# $evidence in PLANNER when literature search is on
-PLANNER_EVIDENCE = (
-    "An evidence_agent task also has QUESTION: (what the literature says about the signal and the outcome) and three "
-    "more lines: SIGNALS: (the signals, separated by semicolons), OUTCOME: and POPULATION:. Each phrase is searched "
-    "verbatim in titles and abstracts, so give the plain name of the signal and of the outcome (a disease, condition "
-    "or measurement, e.g. type 2 diabetes, urinary incontinence), never words such as increase, risk of, presence or "
-    "the direction of effect. For example, a question on diabetes risk from heart and activity data adds one task: "
-    "AGENT: evidence_agent with SIGNALS: resting heart rate; cardiorespiratory fitness and OUTCOME: type 2 diabetes."
-)
-PLANNER_REASONING = (
-    "For each task also add `WHY NEEDED:` (one sentence explaining which decision dependency it resolves) and "
-    "`SUCCESS CHECK:` (one sentence naming the observable evidence and scope required to trust its conclusion). "
-    "Keep both concise; report the contract, not hidden chain-of-thought."
-)
-REPLAN = Template("""Your previous plan was rejected. Problems found:
-$problems
-
-Start over from the original request; do not quote or reuse the rejected plan. Do not delegate answer selection or copy option labels or answer text into worker tasks. Produce a corrected neutral plan that fixes every problem above. Reply with the plan only, in the same labelled format (TASK:, AGENT:, DEPENDS ON:, QUESTION:).""")
 NODE_RETRY = Template("""Your previous attempt at this task gave no usable reply:
 $problems
 
