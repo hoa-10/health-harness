@@ -174,14 +174,10 @@ async def test_evidence_node_in_the_dag_feeds_children_and_writer(tmp_path, monk
             text = json.dumps({"findings": [{"what": "Risk framing", "result": "elevated"}], "missing": []})
         return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": text}]})
 
-    async def jev(state, questions, api_key, **kw):
-        return {"answers": {k: {"noul": 0.95} for k in questions}}
-
-    monkeypatch.setattr(hpipe, "jev_decide", jev)
     state = RunState(input=RunInput(task="Is my heart rate a risk?", clock="now", workspace=str(tmp_path),
                                     decision={"tier": "hard"}), budget=Budget(max_llm_calls=40, max_seconds=60))
     async with http_client([]) as client:
-        await run_planned(state, level="hard", session=SessionLog(), jev_api_key="k", planner_llm=llm, node_llm=llm, writer_llm=llm,
+        await run_planned(state, level="hard", session=SessionLog(), planner_llm=llm, node_llm=llm, writer_llm=llm,
                        make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=RunConfig(max_parallel=1),
                        evidence_cache=EvidenceCache(tmp_path / "ev.sqlite"), evidence_http=client)
     assert state.ok, state.failure

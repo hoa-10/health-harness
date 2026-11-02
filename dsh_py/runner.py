@@ -1,14 +1,12 @@
-"""Task runner: Jev selects effort, then a tier-specific execution policy.
+"""Task runner: one lead response chooses SELF or PLAN.
 
-    # Qwen3.8-27B on IteraCompute; Jev routes when OPENROUTER_API_KEY is set (or pass tier=...)
+    # Qwen3.8-27B on IteraCompute
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=iteracompute())
     # or a model served by llama-server (e.g. on the HPC)
     result = await run_task("<câu hỏi và dữ liệu người dùng dán>", provider=local_qwen())
     print(result.tier, result.answer)
 
-Easy and medium run one bounded direct agent, with medium allowed more analysis tools. Hard uses the
-planned pipeline (dsh_py/orchestration/planned.py): plan, analysis, optional verification, then
-synthesis. Every policy writes into one RunState (dsh_py/state.py).
+An explicit tier remains available for controlled ablations. Every policy writes into one RunState.
 """
 
 from __future__ import annotations
@@ -40,14 +38,13 @@ from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
     make_llm,
     provider_by_name,
 )
-from dsh_py.orchestration.router import RouteDecision, Tier, classify_task
 from dsh_py.engine.session.log import SessionLog
 from dsh_py.engine.agent.subagent import run_subagent
 from dsh_py.state import Budget, NodeState, RunInput, RunState
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
-from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input, routing_state
+from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input
 
 # Every tool the runner can build: the wearable groups A-F plus the generic file/shell
 # tools. An agent gets exactly the subset its registry contract declares.
@@ -87,14 +84,12 @@ async def run_task(
     task: str,
     *,
     provider: LlmProvider,
-    jev_api_key: str | None = None,
-    tier: Tier | None = None,
+    tier: str | None = None,
     workspace: str | os.PathLike[str] | None = None,
     sandbox: SandboxMode = "workspace-write",
     config: RunConfig | None = None,
     python_dir: str | None = None,
     include_raw_data: bool = False,
-    use_jev: bool = True,
     now: datetime | None = None,
     data_window: bool = True,
     output_format: str = "",
@@ -113,6 +108,8 @@ async def run_task(
         raise ValueError("routing must be 'lead' or 'tier'")
     if routing == "tier" and tier is None:
         raise ValueError("tier routing requires an explicit tier")
+    if tier is not None and tier not in {"easy", "medium", "hard"}:
+        raise ValueError("tier must be easy, medium, or hard")
     python_dir = python_dir or os.environ.get("DSH_PYTHON_DIR")
     shell_env: dict[str, str] = {}
     if python_dir:
@@ -218,7 +215,7 @@ async def run_task(
                         plan_text = retry.output
             if nodes is not None:
                 await run_planned(
-                    state, level=None, session=session, jev_api_key=None,
+                    state, level=None, session=session,
                     planner_llm=lead_llm, node_llm=role_llm("node"),
                     writer_llm=role_llm("hard", thinking=True),
                     verifier_llm=role_llm("hard"), make_registry=make_registry,
@@ -259,7 +256,6 @@ async def run_task(
             state,
             level=tier,
             session=session,
-            jev_api_key=None,
             planner_llm=role_llm(tier, thinking=True),
             node_llm=role_llm("node"),
             writer_llm=role_llm(tier, thinking=True),

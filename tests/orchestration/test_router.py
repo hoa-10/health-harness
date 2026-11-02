@@ -1,4 +1,4 @@
-"""Jev routing, provider behavior, and tier-specific execution policies."""
+"""Provider behavior and explicit-tier execution policies."""
 
 from __future__ import annotations
 import json
@@ -19,93 +19,7 @@ from dsh_py.llm.providers import (
     provider_by_name,
 )
 from dsh_py.llm.base import LlmRequestError
-from dsh_py.llm.base import LlmRequestError
-from dsh_py.orchestration.router import RouteDecision, classify_task, pick_tier
 from dsh_py.orchestration.planned import RunConfig
-
-
-@pytest.mark.parametrize("probs,expected", [
-    ({"easy": 0.9, "medium": 0.1, "hard": 0.0}, "easy"),
-    ({"easy": 0.6, "medium": 0.3, "hard": 0.1}, "medium"),   # 0.4 mass above easy -> escalate
-    ({"easy": 0.0, "medium": 0.55, "hard": 0.45}, "hard"),
-    ({"easy": 0.0, "medium": 0.65, "hard": 0.35}, "medium"),  # 0.35 above medium: stay
-    ({"easy": 0.0, "medium": 0.8, "hard": 0.2}, "medium"),
-])
-def test_pick_tier(probs, expected):
-    assert pick_tier(probs) == expected
-
-
-def test_pick_tier_escalates_at_most_one_level_above_jev():
-    # Observed live: "Vẽ biểu đồ nhịp tim hôm nay" -> easy 0.58 / hard 0.40.
-    probs = {"easy": 0.58, "medium": 0.02, "hard": 0.40}
-    assert pick_tier(probs) == "hard"
-    assert pick_tier(probs, "easy") == "medium"
-    assert pick_tier({"easy": 0.0, "medium": 0.2, "hard": 0.8}, "hard") == "hard"
-
-
-def _jev_response(probs):
-    return {
-        "model": "typesafe/jev-1.13-20260917",
-        "answers": {
-            "tier": {"type": "choice", "choice": max(probs, key=probs.get), "confidence": 0.8, "probabilities": probs},
-        },
-        "usage": {"cost": 0.00002},
-    }
-
-
-async def test_classify_sends_questions_and_parses_answer():
-    seen = {}
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        seen.update(json.loads(req.content))
-        assert req.url.path == "/api/alpha/decisions"
-        return httpx.Response(200, json=_jev_response({"easy": 0.05, "medium": 0.9, "hard": 0.05}))
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        d = await classify_task("Đếm số bước trong imu.csv", "k", workspace_files=["imu.csv"], client=client)
-    assert d.tier == "medium" and d.jev_tier == "medium" and d.cost == 0.00002
-    assert set(seen["questions"]) == {"tier"}
-    assert seen["state"]["files_in_workspace"] == ["imu.csv"]
-
-
-async def test_jev_key_is_not_overridden_by_configured_laya(monkeypatch):
-    import dsh_py.orchestration.router as router
-
-    monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
-    monkeypatch.setattr(router, "_laya_agent", lambda path: pytest.fail("Laya must be fallback only"))
-    response = _jev_response({"easy": 1.0, "medium": 0.0, "hard": 0.0})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json=response)
-    )) as client:
-        decision = await classify_task("x", "jev-key", client=client)
-
-    assert decision.tier == "easy"
-    assert decision.model == response["model"]
-
-
-async def test_jev_runtime_failure_falls_back_to_laya(monkeypatch):
-    import dsh_py.orchestration.router as router
-
-    class FakeLaya:
-        def predict(self, state, questions):
-            return {"answers": {"tier": {"choice": "medium", "confidence": 1.0}}}
-
-    monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
-    monkeypatch.setattr(router, "_laya_agent", lambda path: FakeLaya())
-    async with httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(503, text="Jev unavailable")
-    )) as client:
-        decision = await classify_task("x", "jev-key", client=client)
-
-    assert decision.tier == "medium"
-    assert decision.model == "laya"
-    assert decision.error is None
-
-
-async def test_classify_failure_defaults_to_medium():
-    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401, text="bad key"))) as client:
-        d = await classify_task("x", "bad", client=client)
-    assert d.tier == "medium" and "401" in d.error
 
 
 async def test_openrouter_stream_reasoning_cost_model_and_midstream_error():
@@ -145,7 +59,6 @@ async def test_runner_easy_skips_planning_and_uses_one_direct_agent(tmp_path, mo
                       "max_tokens": req.max_tokens})
         return _text("done")
 
-    monkeypatch.setattr(runner, "classify_task", fake_classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
     result = await runner.run_task("analyse", provider=fake_provider(), tier="easy", workspace=tmp_path,
                                    config=RunConfig(output_policy=False))
@@ -372,7 +285,6 @@ async def test_runner_ignores_external_router_keys_and_uses_lead(tmp_path, monke
         executor_prompts.append(req.messages[0]["content"])
         return _text("done")
 
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path)
     assert result.tier == "lead" and result.decision["model"] == "lead"
@@ -390,7 +302,6 @@ async def test_runner_never_calls_external_router_even_with_keys(tmp_path, monke
     async def complete(self, req):
         return _text("done")
 
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
     monkeypatch.setenv("LAYA_MODEL_PATH", "/weights/laya")
@@ -413,36 +324,11 @@ async def test_runner_rejects_removed_jev_route_even_with_keys(tmp_path, monkeyp
         return _text("done")
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "jev-key")
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
 
     with pytest.raises(ValueError, match="Jev routing has been removed"):
         await runner.run_task("x", provider=local_qwen(), workspace=tmp_path, routing="jev")
     assert executor_calls == []
-
-
-async def test_laya_answers_in_jevs_shape(monkeypatch):
-    import dsh_py.orchestration.router as router
-    asked = {}
-
-    class FakeLaya:
-        def predict(self, state, questions):
-            asked.update(questions)
-            return {"answers": {"tier": {"choice": "hard", "confidence": 0.8},
-                                "safe": {"choice": "true", "confidence": 0.9}}}
-
-    monkeypatch.setenv("LAYA_MODEL_PATH", "/weights")
-    monkeypatch.setattr(router, "_laya_agent", lambda path: FakeLaya())
-    qs = {"tier": router.QUESTIONS["tier"],
-          "safe": {"type": "noul", "instructions": "Safe?", "criteria": {"true": "yes", "false": "no"}}}
-    body = await router.jev_decide({"question": "x"}, qs, "laya")
-    assert asked["safe"]["type"] == "choice"                                # noul asked as a two-way choice
-    tier = body["answers"]["tier"]
-    assert tier["choice"] == "hard" and abs(tier["probabilities"]["hard"] - 0.8) < 1e-9
-    assert abs(sum(tier["probabilities"].values()) - 1) < 1e-9
-    assert abs(body["answers"]["safe"]["noul"] - 0.9) < 1e-9 and body["model"] == "laya"
-    decision = await router.classify_task({"question": "x"}, "laya")
-    assert decision.tier == "hard" and decision.model == "laya" and decision.error is None
 
 
 # --- answer completion and degradation ---------------------------------------------------------------------

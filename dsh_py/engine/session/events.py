@@ -181,10 +181,9 @@ class SessionEndSeedEvent(BaseSessionEvent):
 
 
 class RouteDecisionEvent(BaseSessionEvent):
-    """Log-only: the task tier chosen before execution (dsh_py/orchestration/router.py)."""
+    """Log-only: the lead or explicit-tier execution selection."""
     type: Literal["route/decision"] = "route/decision"
     tier: Literal["easy", "medium", "hard", "lead"]
-    jev_tier: str | None = None
     probabilities: dict[str, float] = Field(default_factory=dict)
     model: str | None = None
     cost: float | None = None

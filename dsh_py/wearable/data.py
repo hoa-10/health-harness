@@ -249,18 +249,3 @@ def mentioned_metrics(text: str) -> list[str]:
             if m and m not in found:
                 found.append(m)
     return found
-
-
-def routing_state(b: WearableBundle) -> dict[str, Any]:
-    """What the router sees: the question and what data actually exists (no options:
-    real users give none; no values). Asked-about metrics without records matter."""
-    recorded = [m for m in METRICS if b.window_values(m)]
-    return {
-        "question": b.question,
-        "data": {
-            "metrics_recorded": [f"{m} ({METRICS[m].display})" for m in recorded],
-            "metrics_asked_but_not_recorded": [m for m in mentioned_metrics(b.question) if m not in recorded],
-            "blood_panel": bool(b.blood),
-            "cohort_reference": bool(b.cohort),
-        },
-    }

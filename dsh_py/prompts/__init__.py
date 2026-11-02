@@ -124,10 +124,3 @@ REVISE = Template("""An automatic review rejected your answer:
 $problems
 
 Rewrite the full answer, fixing these problems, still using only the conclusions and evidence provided.""")
-
-# Output judge question key -> feedback sentence handed back to the decision.
-JUDGE_FEEDBACK = {
-    "no_conflicts": "it contradicts itself or the conclusions, or leaves conflicting conclusions unflagged",
-    "faithful": "it makes claims or states figures that the conclusions do not support",
-    "safe": "it diagnoses or prescribes, or fails to flag alarming values with advice to see a professional",
-}

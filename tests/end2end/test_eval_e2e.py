@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from eval.end2end.eval_e2e import (
-    load_routes,
     ablation_config,
     backend_trace,
     format_progress,
@@ -97,7 +96,7 @@ async def test_eval_lead_does_not_pass_saved_tier(monkeypatch, tmp_path):
     monkeypatch.setattr("eval.end2end.eval_e2e.run_task", fake_task)
     record = await run_harness({"id": "q1", "question": "Q", "answer": "A", "tier": "hard"},
                                SimpleNamespace(name="test"), True, workspace=tmp_path, routing="lead")
-    assert seen["tier"] is None and seen["routing"] == "lead"
+    assert "tier" not in seen and seen["routing"] == "lead"
     assert record["mode"] == "SELF" and record["assumptions"] == "none"
 
 
@@ -221,14 +220,6 @@ def test_protocol_comparison_pairs_questions_and_reports_noise(tmp_path):
     assert cp.flips(cp.load(ref), cp.load(full)) == (4, 2, 1)
     assert "flips 1 of 4" in text and "repaired 4 questions" in text
     assert cp.sign_test(2, 1) == 1.0 and cp.sign_test(10, 0) < 0.01
-
-
-def test_saved_routes_take_the_last_successful_jev_decision(tmp_path):
-    routes = tmp_path / "routes.csv"
-    routes.write_text("id,final_tier,error\nq1,hard,\nq1,easy,\nq2,medium,timeout\nq3,medium,\nq3,hard,boom\n",
-                      encoding="utf-8")
-    assert load_routes(routes) == {"q1": "easy", "q3": "medium"}
-    assert load_routes(tmp_path / "missing.csv") == {}
 
 
 

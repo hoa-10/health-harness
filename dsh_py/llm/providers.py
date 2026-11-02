@@ -3,8 +3,7 @@
     iteracompute()   hosted Qwen3.8-27B (OpenAI-compatible API)
     local_qwen()     a model served by llama-server (e.g. on the HPC)
 
-Both speak OpenAI chat-completions, so the same adapter serves them. Jev
-(routing and judging) is configured separately (`run_task(jev_api_key=...)`).
+Both speak OpenAI chat-completions, so the same adapter serves them.
 """
 
 from __future__ import annotations

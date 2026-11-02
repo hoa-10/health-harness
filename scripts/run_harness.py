@@ -9,8 +9,7 @@ Configuration is read from ``.env`` and the process environment:
 ``HARNESS_PROVIDER`` (local | itera), ``HARNESS_WORKERS`` (questions in parallel; default 1 for a local
 server, 4 for IteraCompute), ``HARNESS_PROTOCOL`` (legacy | verify_repair | ...), ``E2E_TEMPERATURE``,
 and the provider's own keys (``LOCAL_LLM_BASE_URL``, ``LOCAL_LLM_MODEL``, ``ITERACOMPUTE_API_KEY``, ...).
-Tiers come from the saved Jev decisions in eval/router_results.csv, so no Internet access is needed
-for routing. Results go to work_runs/harness_wearableqa_<provider>.jsonl (+ _report.txt); rerunning
+The lead agent chooses SELF or PLAN. Results go to work_runs/harness_wearableqa_<provider>_lead.jsonl (+ _report.txt); rerunning
 resumes, skipping finished questions.
 """
 
@@ -30,7 +29,7 @@ EVERY_QUESTION = 100_000   # per category: larger than any category, so every qu
 def eval_args() -> list[str]:
     provider = os.environ.get("HARNESS_PROVIDER", "local")
     workers = os.environ.get("HARNESS_WORKERS", "1" if provider == "local" else "4")
-    results = (ROOT / "work_runs" / f"harness_wearableqa_{provider}.jsonl").as_posix()
+    results = (ROOT / "work_runs" / f"harness_wearableqa_{provider}_lead.jsonl").as_posix()
     return ["--results", results, "--per-category", str(EVERY_QUESTION), "--modes", "harness",
             "--workers", workers, "--inner-parallel", "1", "--offline",
             "--protocol", os.environ.get("HARNESS_PROTOCOL", "legacy"),

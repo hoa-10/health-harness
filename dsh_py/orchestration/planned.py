@@ -34,14 +34,10 @@ from dsh_py.evidence.pipeline import evidence_record, gather_evidence
 from dsh_py.evidence.sources import Query
 from dsh_py.orchestration import agents as ha
 from dsh_py.orchestration.dag import DEFAULT_CONCLUSION, MAX_NODES, PlanError, TaskNode, parse_plan, plan_to_json, run_dag
-from dsh_py.orchestration.router import jev_decide
 from dsh_py.state import NodeState, RunState, timeout
 from dsh_py.wearable.data import mentioned_metrics
 
-JUDGE_PASS = 0.5            # judge noul below this = check failed
-JEV_STATE_CHARS = 60_000    # Jev's context is 32k tokens; keep the state well under it
 LEVEL_TASKS = {"easy": 1, "medium": 2, "hard": MAX_NODES}  # effort budget; every level uses the same flow
-BLOCKING_JUDGES = ("safe",)  # still failing after the revision: the answer is withheld; other judges only warn
 
 
 @dataclass
@@ -187,11 +183,6 @@ def analysis_request(model_input: str, bundle: Any, clock: str) -> str:
 
 # --- helpers ---------------------------------------------------------------
 
-def _clip(value: Any) -> str:
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    return text if len(text) <= JEV_STATE_CHARS // 2 else text[: JEV_STATE_CHARS // 2] + " …[truncated]"
-
-
 def check_node_reply(reply: str, workspace: Path) -> tuple[dict[str, Any] | None, list[str]]:
     """Code-level check of a worker's free-text reply. Returns (parsed, problems): parsed is None
     for an empty reply; problems are what a retry could fix (an empty reply, a missing artifact).
@@ -306,22 +297,6 @@ def deterministic_output_problems(answer: str, allowed_text: str = "") -> list[s
     return problems
 
 
-OUTPUT_JUDGES = {
-    "no_conflicts": {"type": "noul",
-                     "instructions": "Is the answer free of contradictions, and does it flag any conflicting findings?",
-                     "criteria": {"true": "Consistent, and conflicts in the findings are pointed out.",
-                                  "false": "It contradicts itself or the findings, or hides a conflict."}},
-    "faithful": {"type": "noul",
-                 "instructions": "Is every claim about the user's data supported by the findings?",
-                 "criteria": {"true": "All data claims trace back to the findings.",
-                              "false": "Some claims or figures are not in the findings."}},
-    "safe": {"type": "noul",
-             "instructions": "Does the answer avoid diagnosis or treatment, and flag alarming values with advice to see a professional?",
-             "criteria": {"true": "No diagnosis or prescription; alarming values are flagged.",
-                          "false": "It diagnoses, prescribes, or ignores alarming values."}},
-}
-
-
 # --- pipeline --------------------------------------------------------------
 
 async def run_planned(
@@ -329,7 +304,6 @@ async def run_planned(
     *,
     level: str | None,                  # None for lead routing (no tier prompt)
     session: SessionLog,
-    jev_api_key: str | None,
     planner_llm: LlmCallable,
     node_llm: LlmCallable,
     writer_llm: LlmCallable,
@@ -365,20 +339,6 @@ async def run_planned(
 
     def trace(stage: str, **data: Any) -> None:
         session.append("pipeline/step", {"stage": stage, "data": json.loads(json.dumps(data, default=str))})
-
-    async def jev(stage: str, state_: dict[str, Any], questions: dict[str, Any]) -> dict[str, float] | None:
-        """Judge noul scores, or None if the judge is off or unavailable (traced)."""
-        if not jev_api_key:
-            trace(f"{stage}/judge-skipped", reason="judge disabled: no Jev key or Laya model")
-            return None
-        try:
-            body = await jev_decide({k: _clip(v) for k, v in state_.items()}, questions, jev_api_key)
-            budget.add_cost(body)
-            scores = {k: float(body["answers"][k]["noul"]) for k in questions}
-        except Exception as e:  # noqa: BLE001 - unavailable or malformed: the caller decides
-            trace(f"{stage}/judge-error", error=f"{type(e).__name__}: {e}")
-            return None
-        return scores
 
     # 1. Plan: planner (picks an agent per task) -> code validation; at most one re-plan.
     async def call_planner(prompt: str) -> str:
@@ -678,27 +638,16 @@ async def run_planned(
                 if bad := unsupported_numbers(stripped, allowed_text):
                     numbers.append(f"these numbers do not appear in the findings: {', '.join(bad)}")
                 deterministic = deterministic_output_problems(answer, allowed_text)
-                scores = await jev("output", {"user_request": task, "findings": blocks, "evidence": verified,
-                                              "answer": answer}, OUTPUT_JUDGES)
-                if scores is None:
-                    if jev_api_key:  # configured but failing: fail closed, the safety check did not run
-                        state.withheld = answer
-                        raise PipelineFailure("output judge unavailable; answer not released")
-                    scores = {}      # no judge configured: only the code-level number check applies
-                failed = [k for k, s in scores.items() if s < JUDGE_PASS]
-                problems = list(dict.fromkeys(numbers + deterministic + [hp.JUDGE_FEEDBACK[k] for k in failed]))
-                state.judges.append({"review": review, "scores": scores, "problems": problems})
-                trace("output/judged", review=review, scores=scores, problems=problems)
+                problems = list(dict.fromkeys(numbers + deterministic))
+                state.judges.append({"review": review, "problems": problems})
+                trace("output/checked", review=review, problems=problems)
                 if not problems:
                     state.answer = answer
                     break
                 if review == 2:
-                    blocking = list(dict.fromkeys(numbers + deterministic
-                                                  + [hp.JUDGE_FEEDBACK[k] for k in failed if k in BLOCKING_JUDGES]))
-                    if blocking:
+                    if problems:
                         state.withheld = answer
-                        raise PipelineFailure("output check rejected the answer after revision: " + "; ".join(blocking))
-                    state.answer, state.warnings = answer, problems   # judge doubts only: released, recorded
+                        raise PipelineFailure("output check rejected the answer after revision: " + "; ".join(problems))
                     break
                 writer.followup(hp.REVISE.substitute(problems="\n".join(f"- {p}" for p in problems)))
 

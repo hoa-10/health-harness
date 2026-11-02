@@ -10,7 +10,7 @@ from dsh_py.wearable import WearableBundle, parse_wearable_input
 from dsh_py.wearable import analysis as an
 from eval.vague_qa.score import best_iou, iou, op_match, score
 from scripts import run_vague_qa
-from scripts.run_vague_qa import BENCHMARK_PROTOCOL, OUT, USE_JEV, task_text
+from scripts.run_vague_qa import BENCHMARK_PROTOCOL, OUT, TIER, task_text
 
 
 def _bundle() -> WearableBundle:
@@ -22,7 +22,7 @@ def _bundle() -> WearableBundle:
 def test_neutral_harmness_run_uses_an_isolated_result_file():
     assert BENCHMARK_PROTOCOL == "harmness_neutral_tools_v2"
     assert OUT.name == "results_neutral_tools.jsonl"
-    assert USE_JEV is True  # prefer Jev; runner falls back to Laya, never executor self-routing
+    assert TIER is None  # lead decides SELF/PLAN; no external router
 
 
 def test_runtime_environment_can_select_iteracompute(monkeypatch):

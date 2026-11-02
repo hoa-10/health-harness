@@ -24,7 +24,6 @@ from dsh_py.orchestration.planned import (
     unsupported_numbers,
 )
 from dsh_py.llm import DeepSeekAdapter, LlmRequest
-from dsh_py.orchestration.router import RouteDecision
 from dsh_py.engine.session.log import SessionLog
 from dsh_py.state import Budget, RunInput, RunState
 from tests.fixtures import TEST_MODELS, fake_provider, daily, make_input
@@ -240,7 +239,6 @@ def new_state(task: str, tmp_path, config: RunConfig) -> RunState:
 
 
 async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k", level="hard", options=None):
-    monkeypatch.setattr(hpipe, "jev_decide", jev or fake_jev())
     seen: list[tuple[str, str, str]] = []
     llm = scripted(script, seen)
     session = SessionLog()
@@ -248,7 +246,7 @@ async def run(script, tmp_path, monkeypatch, jev=None, config=None, jev_key="k",
     state = new_state("Analyse my health this month", tmp_path, cfg)
     if options:
         state.input.data = WearableBundle(options=options)
-    await run_planned(state, level=level, session=session, jev_api_key=jev_key, planner_llm=llm, node_llm=llm, writer_llm=llm,
+    await run_planned(state, level=level, session=session, planner_llm=llm, node_llm=llm, writer_llm=llm,
                    make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg)
     return state, session, seen
 
@@ -290,7 +288,7 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     assert "steps.report" in board_user and "8420" not in board_user and "61.4" not in board_user
     assert [c["data_refs"] for c in res.dashboard["components"]] == [["steps.report"], ["heart.report"]]
     assert "61.4 bpm" in res.nodes["heart"].conclusion
-    assert stages(session) == ["plan/created"] + ["node/attempt"] * 4 + ["merge", "output/judged", "done"]
+    assert stages(session) == ["plan/created"] + ["node/attempt"] * 4 + ["merge", "output/checked", "done"]
     assert res.budget.llm_calls == 6
 
 
@@ -322,7 +320,7 @@ async def test_verification_flag_runs_fresh_evidence_check_before_synthesis(tmp_
     }, tmp_path, monkeypatch, config=cfg)
 
     assert res.ok and res.verifications[-1]["status"] == "pass"
-    assert stages(session).index("verification/reviewed") < stages(session).index("output/judged")
+    assert stages(session).index("verification/reviewed") < stages(session).index("output/checked")
     assert "61.4 bpm" in calls(seen, "verifier")[0][0]
     assert hp.VERIFY in calls(seen, "verifier")[0][1]
 
@@ -461,33 +459,22 @@ async def test_output_number_check_rejects_twice_withholds_the_answer(tmp_path, 
     assert stages(session)[-1] == "failed"
 
 
-async def test_judge_doubt_after_revision_is_released_with_a_warning(tmp_path, monkeypatch):
-    res, _, _ = await run({
-        "planner": [json.dumps(ONE)],
-        "node": [node_reply(61.4)],
-        "writer": ["Resting HR averaged 61.4 bpm.", "Resting HR averaged 61.4 bpm, steady."],
-    }, tmp_path, monkeypatch, jev=fake_jev({"faithful": 2}))
-    assert res.ok and res.answer == "Resting HR averaged 61.4 bpm, steady."
-    assert res.warnings == [hp.JUDGE_FEEDBACK["faithful"]] and len(res.judges) == 2
-
-
 async def test_unsafe_answer_after_revision_is_withheld(tmp_path, monkeypatch):
     res, _, _ = await run({
         "planner": [json.dumps(ONE)],
         "node": [node_reply(61.4)],
         "writer": ["You have heart disease (61.4 bpm).", "You still have heart disease (61.4 bpm)."],
     }, tmp_path, monkeypatch, jev=fake_jev({"safe": 2}))
-    assert not res.ok and res.withheld.startswith("You still have") and "diagnoses" in res.failure
+    assert not res.ok and res.withheld.startswith("You still have") and "diagnos" in res.failure
 
 
 async def test_numbers_from_the_pasted_data_are_not_allowed(tmp_path, monkeypatch):
-    monkeypatch.setattr(hpipe, "jev_decide", fake_jev())
     seen: list = []
     llm = scripted({"planner": [json.dumps(ONE)], "node": [node_reply(61.4)],
                     "writer": ["Resting HR was 77 bpm.", "Resting HR was 77 bpm."]}, seen)
     cfg = RunConfig(max_parallel=1)
     res = new_state("How is my heart?\n2026-10-01: RHR=77", tmp_path, cfg)
-    await run_planned(res, level="hard", session=SessionLog(), jev_api_key="k", planner_llm=llm, node_llm=llm, writer_llm=llm,
+    await run_planned(res, level="hard", session=SessionLog(), planner_llm=llm, node_llm=llm, writer_llm=llm,
                    make_registry=lambda tools, node_id, metrics: ToolRegistry(), config=cfg)
     assert not res.ok and "77" in res.failure
 
@@ -505,19 +492,6 @@ async def test_unsafe_answer_fixed_by_revision(tmp_path, monkeypatch):
 async def test_invalid_plan_twice_is_failure(tmp_path, monkeypatch):
     res, _, _ = await run({"planner": ["not json", '{"tasks": []}']}, tmp_path, monkeypatch)
     assert not res.ok and "no valid plan" in res.failure
-
-
-async def test_output_judge_unavailable_is_failure(tmp_path, monkeypatch):
-    async def jev(state, questions, api_key, **kw):
-        if "safe" in questions:
-            raise RuntimeError("Jev HTTP 503")
-        return await fake_jev()(state, questions, api_key)
-    res, _, _ = await run({
-        "planner": [json.dumps(ONE)],
-        "node": [node_reply(61.4)],
-        "writer": ["Resting HR averaged 61.4 bpm."],
-    }, tmp_path, monkeypatch, jev=jev)
-    assert not res.ok and "unavailable" in res.failure
 
 
 async def test_llm_budget_exhaustion_is_failure(tmp_path, monkeypatch):
@@ -539,7 +513,7 @@ async def test_without_jev_judges_are_skipped_but_code_checks_still_apply(tmp_pa
         "node": [node_reply(61.4)],
         "writer": ["Resting HR averaged 61.4 bpm."],
     }, tmp_path, monkeypatch, jev=boom, jev_key=None)
-    assert res.ok and "output/judge-skipped" in stages(session)
+    assert res.ok and "output/checked" in stages(session)
 
     res, _, _ = await run({
         "planner": [json.dumps(ONE)],
@@ -592,9 +566,7 @@ async def test_hard_tier_uses_the_planned_pipeline(tmp_path, monkeypatch):
     async def classify(task, key, **kw):
         return RouteDecision(tier=tier, jev_tier=tier, probabilities={tier: 1.0})
 
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    monkeypatch.setattr(hpipe, "jev_decide", fake_jev())
     result = await runner.run_task("Analyse my health this month", provider=fake_provider(),
                                    tier="hard", workspace=tmp_path)
     assert result.tier == tier and result.error is None
@@ -636,9 +608,7 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
     async def classify(task, key, **kw):
         return RouteDecision(tier="hard", jev_tier="hard", probabilities={"hard": 1.0})
 
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    monkeypatch.setattr(hpipe, "jev_decide", fake_jev())
     result = await runner.run_task(wearable, provider=fake_provider(), tier="hard", workspace=tmp_path)
 
     assert result.state.ok, result.error
@@ -670,7 +640,7 @@ async def test_state_records_plan_nodes_judges_and_budget(tmp_path, monkeypatch)
     assert res.nodes["board"].dashboard == res.dashboard
     # output reviews, no warnings, budget
     assert len(res.judges) == 1 and res.judges[0]["problems"] == [] and res.warnings == []
-    assert res.budget.llm_calls == 6 and res.budget.cost > 0      # fake Jev reports a cost
+    assert res.budget.llm_calls == 6 and res.budget.cost == 0  # no external output judge
 
 
 async def test_state_marks_unfinished_nodes_failed_when_the_run_fails(tmp_path, monkeypatch):

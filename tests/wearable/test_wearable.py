@@ -12,9 +12,8 @@ import pytest
 import dsh_py.runner as runner
 from dsh_py.engine.agent.loop import LlmResponse
 from dsh_py.llm import DeepSeekAdapter
-from dsh_py.orchestration.router import RouteDecision
 from dsh_py.wearable import (
-    WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input, resolve_metric, routing_state,
+    WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input, resolve_metric,
 )
 from dsh_py.wearable import analysis as an
 from tests.fixtures import TEST_MODELS, fake_provider, END, daily, make_input
@@ -52,22 +51,12 @@ def test_parser_reads_every_section_and_splits_window_from_history():
     assert parse_wearable_input("How many steps did I take today?") is None
 
 
-def test_compact_input_and_routing_state_hide_the_raw_lines():
+def test_compact_input_hides_the_raw_lines():
     text = make_input({"RHR": daily(60, lambda i: 60.0 + i)})
     b = parse_wearable_input(text)
     compact = compact_input(text, b)
     assert "RHR=" not in compact and "Daily records from" in compact and "=== QUESTION ===" in compact
     assert "BLOOD BIOMARKER PANEL" in compact
-    route = routing_state(b)
-    assert "RHR=" not in str(route) and set(route) == {"question", "data"}
-    assert route["data"]["metrics_recorded"] == ["rhr (RHR)"] and route["data"]["blood_panel"]
-
-
-def test_routing_state_flags_asked_metrics_without_records():
-    b = parse_wearable_input(make_input({"RHR": daily(60, lambda i: 60.0)},
-                                        question="What does the avg_stress_level trajectory look like vs resting heart rate?"))
-    assert b.question.startswith("What does")
-    assert routing_state(b)["data"]["metrics_asked_but_not_recorded"] == ["avg_stress_level"]
 
 
 def test_excursion_count_counts_second_half_days_beyond_threshold():
@@ -242,9 +231,8 @@ async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monke
             reply = "Mean RHR is 61.\nAnswer: A"
         return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": reply}]})
 
-    monkeypatch.setattr(runner, "classify_task", classify)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await runner.run_task(text, provider=fake_provider(), jev_api_key="k", workspace=tmp_path,
+    result = await runner.run_task(text, provider=fake_provider(), workspace=tmp_path,
                                    config=runner.RunConfig(output_policy=False))
     assert routed == []  # no external routing call
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]

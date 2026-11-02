@@ -48,7 +48,6 @@ async def test_default_lead_self_uses_one_call_without_jev_or_level_prompt(tmp_p
         seen.append(req)
         return _text("MODE: SELF - a focused request\nASSUMPTIONS: none\nA concise answer.")
 
-    monkeypatch.setattr("dsh_py.runner.classify_task", no_jev)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await run_task("What does the data show?", provider=fake_provider(), workspace=tmp_path)
     assert result.state.mode == "SELF" and result.answer.endswith("A concise answer.")
@@ -186,16 +185,13 @@ async def test_invalid_plan_replans_once_then_falls_back_to_self(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_jev_key_does_not_implicitly_enable_legacy_router(tmp_path, monkeypatch):
-    async def unexpected_route(*args, **kwargs):
-        raise AssertionError("Jev must be opt-in via routing='jev'")
-
+async def test_jev_environment_key_does_not_enable_legacy_router(tmp_path, monkeypatch):
     async def complete(self, req):
         return _text("MODE: SELF - direct\nASSUMPTIONS: none\nDone.")
 
-    monkeypatch.setattr("dsh_py.runner.classify_task", unexpected_route)
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await run_task("Summarize this", provider=fake_provider(), jev_api_key="unused", workspace=tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unused")
+    result = await run_task("Summarize this", provider=fake_provider(), workspace=tmp_path)
     assert result.state.mode == "SELF" and result.answer == "Done."
 
 

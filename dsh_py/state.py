@@ -58,7 +58,7 @@ class RunInput:
     task: str                      # the user's question with their pasted data
     clock: str                     # current local date/time given to the models
     workspace: str
-    decision: dict[str, Any]       # RouteDecision as a dict: tier, jev_tier, probabilities, ...
+    decision: dict[str, Any]       # Lead or explicit-tier selection metadata
     model_input: str = ""          # what the models see (raw daily lines replaced by a description)
     data: Any = None               # parsed WearableBundle, or None when the input is not in that format
     output_format: str = ""         # extra output contract for the final answer (e.g. a benchmark's lines)
@@ -160,11 +160,6 @@ class Budget:
             if hasattr(llm, attribute):
                 setattr(counted, attribute, getattr(llm, attribute))
         return counted
-
-    def add_cost(self, body: dict[str, Any]) -> None:
-        """Cost reported by a non-LLM call (Jev)."""
-        self.cost += float((body.get("usage") or {}).get("cost") or 0)
-
 
 @dataclass
 class RunState:

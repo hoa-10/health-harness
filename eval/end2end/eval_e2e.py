@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import hashlib
 import json
 import math
@@ -31,9 +30,6 @@ import dsh_py.llm.providers as providers_module  # noqa: E402
 HERE = Path(__file__).parent
 WORK = HERE / "work"
 DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_test.parquet")))
-# Jev's saved decisions (eval/router_results.csv): a routed question skips the live Jev call, so nodes without
-# Internet run the same tiers; a question without a saved route is routed live
-ROUTES = Path(os.environ.get("E2E_ROUTES", str(ROOT / "eval" / "router_results.csv")))
 # Qwen's guidance for thinking mode (T=0.6; greedy decoding makes the reasoning loop)
 DEFAULT_TEMPERATURE = "0.6"
 CONTEXT_TOKENS = int(os.environ.get("E2E_CONTEXT_TOKENS", "32768"))   # the server's context window
@@ -92,8 +88,7 @@ def load_sample(per_category: int) -> list[dict]:
     for cat, rs in by_cat.items():
         random.Random(f"{cat}-0").shuffle(rs)
     cats = sorted(by_cat)
-    routes = load_routes(ROUTES)
-    return [{**by_cat[c][i], "tier": routes.get(by_cat[c][i]["id"])}
+    return [by_cat[c][i]
             for i in range(per_category) for c in cats if i < len(by_cat[c])]
 
 
@@ -186,14 +181,6 @@ def backend_trace(session) -> tuple[list[dict], dict | None]:
     return attempts, actual
 
 
-def load_routes(path: Path) -> dict[str, str]:
-    """Question id -> tier of its last successful saved Jev decision."""
-    if not path.exists():
-        return {}
-    with path.open(encoding="utf-8", newline="") as f:
-        return {r["id"]: r["final_tier"] for r in csv.DictReader(f) if not r.get("error") and r.get("final_tier")}
-
-
 def write_trace(traces_dir: Path, row: dict, state, pipeline: list[dict]) -> Path:
     """One question's full record for later analysis: every agent's tool calls, results, replies and why it
     stopped, the pipeline steps, the choice and the truth. Kept beside the results, out of the results file."""
@@ -201,6 +188,9 @@ def write_trace(traces_dir: Path, row: dict, state, pipeline: list[dict]) -> Pat
     path = traces_dir / f"{row['id']}.json"
     path.write_text(json.dumps({
         "id": row["id"], "choice": state.choice, "truth": row.get("answer"), "pipeline": pipeline,
+        "mode": getattr(state, "mode", ""), "mode_reason": getattr(state, "mode_reason", ""),
+        "assumptions": getattr(state, "assumptions", "none"),
+        "plan": getattr(getattr(state, "plan", None), "nodes", []),
         "nodes": [{"id": n.id, "agent": n.agent, "question": n.question, "conclusion": n.conclusion,
                    "trace": n.trace} for n in state.nodes.values()],
     }, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -208,14 +198,13 @@ def write_trace(traces_dir: Path, row: dict, state, pipeline: list[dict]) -> Pat
 
 
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
-                      inner_parallel: int = 1, protocol: str = "legacy", traces_dir: Path | None = None) -> dict:
+                      inner_parallel: int = 1, protocol: str = "legacy", traces_dir: Path | None = None,
+                      routing: str = "lead") -> dict:
     t = time.time()
-    # Routing is always Jev -> Laya. `offline` disables literature retrieval,
-    # never delegates tier selection to the executor model.
+    # The lead chooses SELF/PLAN; saved router results are historical data only.
     config = ablation_config(protocol, max_parallel=inner_parallel, literature_search=not offline)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
-                         use_jev=True, tier=row.get("tier"),
-                         config=config)
+                         routing=routing, config=config)
     s = res.state
     if traces_dir is not None:
         write_trace(traces_dir, row, s, [{"stage": e.stage, **e.data} for e in res.session.events
@@ -229,14 +218,16 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
     if s.failure and not await server_up(provider):
         raise InfraError(s.failure)
     d = s.input.decision
-    return {"tier": d.get("tier"), "router": d.get("model") or ("model" if offline else "jev"), "jev_probabilities": d.get("probabilities"),
-            "route_error": d.get("error"),
+    return {"tier": None,
+            "router": "lead",
+            "routing": routing, "mode": s.mode, "mode_reason": s.mode_reason,
+            "assumptions": s.assumptions, "n_tasks": len(s.plan.nodes),
             "choice": parse_letter(s.answer) if s.answer else None, "harness_choice": s.choice,
             # the writer's pick when the output judge withheld the answer (scored separately, never as correct)
             "withheld_choice": parse_letter(s.withheld) if s.withheld else None,
             "warnings": s.warnings or None,
             "seconds": round(time.time() - t, 1), "llm_calls": s.budget.llm_calls,
-            "usage": s.budget.usage, "jev_cost": round(s.budget.cost, 6),
+            "usage": s.budget.usage,
             "backend_attempts": attempts,
             "actual_backend": actual_backend,
             "protocol": {
@@ -337,8 +328,10 @@ def report(results: list[dict], modes: list[str], model: str) -> str:
             if held:
                 out.append(f"withheld by the output judge: {len(held)}, of which the writer's pick was right "
                            f"{sum(r['withheld_choice'] == r['truth'] for r in held)}")
-        for key in ("reasoning_group", "signal", "tier", "category"):
+        for key in ("reasoning_group", "signal", "agent_mode", "tier", "category"):
             if key == "tier" and mode != "harness":
+                continue
+            if key == "agent_mode" and mode != "harness":
                 continue
             groups: dict[str, list[dict]] = defaultdict(list)
             for r in rs:
@@ -347,7 +340,11 @@ def report(results: list[dict], modes: list[str], model: str) -> str:
             for g, items in sorted(groups.items()):
                 gk = sum(x["correct"] for x in items)
                 glo, ghi = wilson(gk, len(items))
-                extra = f"  {sum(x['seconds'] for x in items) / len(items):.0f}s" if key == "tier" else ""
+                extra = ""
+                if key in {"tier", "agent_mode"}:
+                    mean_seconds = sum(x["seconds"] for x in items) / len(items)
+                    mean_tokens = sum((x.get("usage") or {}).get("total_tokens", 0) for x in items) / len(items)
+                    extra = f"  {mean_seconds:.0f}s/q  {mean_tokens:.0f} tokens/q"
                 out.append(f"  {g:26}{gk:>4}/{len(items):<4}{gk / len(items):>6.0%}  [{glo:.0%}-{ghi:.0%}]{extra}")
         if mode == "direct":
             kept = sorted(r["days_kept"] for r in rs if r.get("days_kept") is not None)
@@ -383,11 +380,12 @@ TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProt
 
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],
                  rerun_failed: bool = False, provider: str | None = None,
-                 model: str | None = None) -> list[tuple[dict, str]]:
+                 model: str | None = None, routing: str | None = None) -> list[tuple[dict, str]]:
     """Return unfinished jobs. A saved (question, mode) pair is the resume checkpoint, unless it says nothing
     about the model: it ran on another backend, or the connection dropped before an answer."""
-    def invalid(rec: dict) -> bool:
+    def invalid(rec: dict, eval_mode: str) -> bool:
         return ((provider is not None and rec.get("actual_provider", provider) != provider)
+                or (routing is not None and eval_mode == "harness" and rec.get("routing", "legacy") != routing)
                 or (model is not None and rec.get("actual_model", model) != model)
                 or (rec.get("choice") is None and any(e in (rec.get("failure") or "") for e in TRANSPORT_ERRORS))
                 or (rerun_failed and rec.get("choice") is None))
@@ -395,7 +393,7 @@ def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str
         (row, mode)
         for row in sample
         for mode in modes
-        if (row["id"], mode) not in done or invalid(done[(row["id"], mode)])
+        if (row["id"], mode) not in done or invalid(done[(row["id"], mode)], mode)
     ]
 
 
@@ -479,8 +477,8 @@ async def main() -> None:
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--rerun-failed", action="store_true",
                     help="run again every (question, mode) whose saved result has no answer; the new result replaces it")
-    ap.add_argument("--offline", action="store_true",
-                    help="disable literature search; routing still prefers Jev and falls back to configured Laya")
+    ap.add_argument("--offline", action="store_true", help="disable literature search")
+    ap.set_defaults(routing="lead")
     ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "verify_repair", "full"),
                     default="legacy", help="loop ablation; use a separate --results file for each protocol")
     args = ap.parse_args()
@@ -509,7 +507,7 @@ async def main() -> None:
     provider = replace(provider_by_name(os.environ.get("E2E_PROVIDER", "local")),
                        temperature=temperature_setting(os.environ.get("E2E_TEMPERATURE", DEFAULT_TEMPERATURE)))
     todo = pending_jobs(sample, modes, done, args.rerun_failed, provider.name,
-                        os.environ.get("E2E_REQUIRE_MODEL"))
+                        os.environ.get("E2E_REQUIRE_MODEL"), routing=args.routing)
     run_name = args.run_name or Path(args.results).stem
     print(f"[{run_name}] {len(sample)} questions x {len(modes)} modes, "
           f"{len(sample) * len(modes) - len(todo)} done, "
@@ -532,7 +530,7 @@ async def main() -> None:
             try:
                 workspace = question_workspace(WORK, row["id"], mode)
                 res = await (run_harness(row, provider, args.offline, workspace, args.inner_parallel, args.protocol,
-                                         traces_dir)
+                                         traces_dir, args.routing)
                              if mode == "harness"
                              else run_direct(row, provider))
             except InfraError as e:
@@ -550,14 +548,16 @@ async def main() -> None:
             selected_role = res.get("tier") if mode == "harness" else "medium"
             selected_model = provider.models.get(selected_role, model)
             actual = res.get("actual_backend") or {}
-            rec = {"id": row["id"], "mode": mode, "model": selected_model,
+            rec = {"id": row["id"], "model": selected_model,
                    "actual_model": actual.get("model", selected_model),
                    "actual_provider": actual.get("provider", provider.name),
                    "model_route": provider.models if mode == "harness" else None,
                    "thinking": "off" if provider.extra_body.get("chat_template_kwargs") else "on",
                    "category": row["category"],
                    "reasoning_group": row["reasoning_group"], "signal": row["signal"], "grounding": row["grounding"],
-                   "truth": row["answer"], **res, "correct": res.get("choice") == row["answer"]}
+                   "truth": row["answer"], **res, "mode": mode,
+                   "agent_mode": res.get("mode") if mode == "harness" else None,
+                   "correct": res.get("choice") == row["answer"]}
             return row, mode, rec
 
         completed = 0
@@ -582,7 +582,8 @@ async def main() -> None:
             sys.exit(str(exc))
 
     ids = {r["id"] for r in sample}
-    text = report([r for r in done.values() if r["id"] in ids], modes, model)
+    text = report([r for r in done.values() if r["id"] in ids and
+                   (r.get("mode") != "harness" or r.get("routing", "legacy") == args.routing)], modes, model)
     report_path.write_text(text + "\n", encoding="utf-8")
     print("\n" + text)
 

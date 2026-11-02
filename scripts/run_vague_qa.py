@@ -47,8 +47,7 @@ PUBLIC = ("id", "user_id", "today", "question", "options")   # all the agent may
 # --- settings ------------------------------------------------------------------------------------------------
 USERS: list[int] | None = None        # None = all 20 users; e.g. [1, 2] for a quick trial
 PROVIDER = os.environ.get("HARNESS_PROVIDER", "local")  # local (llama-server) or itera
-TIER: str | None = None               # None = routed per question; or force "easy" / "medium" / "hard"
-USE_JEV = True                        # True: Jev, falling back to Laya; False: force Laya (never executor routing)
+TIER: str | None = None               # None = lead chooses SELF/PLAN; or force a tier for an ablation
 BENCHMARK_PROTOCOL = "harmness_neutral_tools_v2"
 OUT = ROOT / "eval" / "vague_qa" / "results_neutral_tools.jsonl"
 WORKSPACE = ROOT / "work_runs"
@@ -142,7 +141,7 @@ async def main() -> None:
         }
         try:
             res = await run_task(task_text(item, daily[item["user_id"]]), provider=provider, tier=TIER,
-                                 workspace=WORKSPACE, use_jev=USE_JEV,
+                                 workspace=WORKSPACE,
                                  now=datetime.combine(today, dtime(9, 0)), data_window=False,
                                  output_format=OUTPUT_FORMAT)
             s = res.state
