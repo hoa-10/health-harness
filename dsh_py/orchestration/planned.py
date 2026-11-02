@@ -122,11 +122,13 @@ def task_message(node: TaskNode, request: str, parents: list[NodeState]) -> str:
     """A task's input to its agent: the task and its contract, the user's request and data, and the
     conclusions of the tasks it depends on."""
     if node.question:
-        contract = f"TASK: {node.question}\nCONCLUDE AS: {node.conclude_as or DEFAULT_CONCLUSION}"
+        contract = f"YOUR TASK: {node.question}\nCONCLUDE AS: {node.conclude_as or DEFAULT_CONCLUSION}"
     else:   # a plan in the older instructions / must-report form
         contract = f"TASK: {node.instructions}\nMUST REPORT:\n" + "\n".join(f"- {c}" for c in node.must_report)
     if node.rationale:
-        contract += f"\nWHY THIS TASK MATTERS: {node.rationale}\nSUCCESS CHECK: {node.success_check}"
+        contract += f"\nWHY THE LEAD NEEDS IT: {node.rationale}"
+    if node.success_check:
+        contract += f"\nSUCCESS CHECK: {node.success_check}"
     message = f"{contract}\n\nThe user's request and supplied data:\n{request}"
     if parents:
         message += ("\n\nConclusions of the tasks this one depends on (work around what they could not deliver):\n\n"
@@ -340,7 +342,7 @@ async def run_planned(
         for attempt in range(1, cfg.max_node_attempts + 1):
             ns.attempts = attempt
             res = await ha.run_agent(node.agent, prompt, node_llm, make_registry,
-                                     hp.NODE.substitute(node_id=node.id), node_id=node.id)
+                                     node_id=node.id)
             events = res.session.events if res.session else []
             rows, text = ha.tool_facts(events)
             ns.tools += ha.tools_called(events)

@@ -24,7 +24,7 @@ from dsh_py.engine.session.log import SessionLog
 from dsh_py.engine.system_prompt import SystemPromptAssembly
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.orchestration.subagent_registry import AgentSpec, SubagentRegistry
-from dsh_py.prompts import ANALYSIS, ROLE, SAFETY, SPECIALIST_METHOD
+from dsh_py.prompts import ANALYSIS, NODE, SAFETY
 from dsh_py.wearable import ALL_METRICS, DOMAINS, GROUPS
 
 _A, _B = (GROUPS[g] for g in "AB")
@@ -71,7 +71,7 @@ SUBAGENTS.register("code_agent", AgentSpec(
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.
 AGENTS = SUBAGENTS.mapping
-SPECIALISTS = ("activity_agent", "sleep_agent", "cardio_agent")   # share the analysis tools (SPECIALIST_METHOD)
+SPECIALISTS = ("activity_agent", "sleep_agent", "cardio_agent")   # the domain agents (same tools, own metrics)
 WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker evidence
 
 # Hard convergence budget for planned workers. The final writer gets no tools.
@@ -82,14 +82,19 @@ _NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*")
 _PROMPTS = Path(__file__).parent.parent / "prompts" / "specialists"
 
 
-def agent_prompt(name: str) -> str:
-    """An agent's own system prompt: its domain prompt file, or the shared ROLE."""
-    if not SUBAGENTS.get(name).prompt_file:
-        return ROLE
-    text = (_PROMPTS / f"{name}.md").read_text(encoding="utf-8").rstrip("\n")
-    if name in SPECIALISTS:   # the domain specialists share the same analysis tools
-        text += "\n\n" + SPECIALIST_METHOD
-    return text
+def worker_prompt(name: str, registry: ToolRegistry, node_id: str | None = None) -> str:
+    """A worker's system prompt: its role in the run, its domain (role, metrics, its own notes file),
+    the tools it was given with their descriptions, how to work, and its reply contract."""
+    spec = SUBAGENTS.get(name)
+    notes = (_PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip() if spec.prompt_file else ""
+    files = (f"\n- Files you create (scripts, charts) go under work/{node_id}/."
+             if node_id and {"run_python", "make_chart"} & set(spec.tools) else "")
+    return NODE.substitute(
+        agent=name, role=spec.role,
+        metrics="every recorded metric" if set(spec.metrics) >= set(ALL_METRICS) else ", ".join(spec.metrics),
+        notes="\n" + notes if notes else "",
+        tools="\n".join(f"- {t.name}: {t.description}" for t in registry.get_available_tools()) or "(none)",
+        files=files)
 
 
 def system_prompt(prompt: str, *sections: str, include_analysis: bool = True) -> SystemPromptAssembly:
@@ -109,15 +114,19 @@ MakeRegistry = Callable[[tuple[str, ...], "str | None", "tuple[str, ...] | None"
 
 async def run_agent(name: str, message: str, llm: LlmCallable, make_registry: MakeRegistry,
                     *sections: str, node_id: str | None = None, session: SessionLog | None = None) -> SubagentResult:
-    """Run agent `name` on the engine core: its spec gives its prompt, tools and metric
-    scope; `message` is its input (the user's request, or a task of the plan); `sections` are added
-    to its system prompt. With `node_id` its tools write only under work/<node_id>/; with `session`
-    its events go into that log instead of a new one."""
+    """Run agent `name` on the engine core: its spec gives its tools and metric scope, and
+    `worker_prompt` its system prompt; `message` is its input (a task of the plan); `sections` are
+    added to its system prompt. With `node_id` its tools write only under work/<node_id>/; with
+    `session` its events go into that log instead of a new one."""
     spec = SUBAGENTS.get(name)
     budget = replace(WORKER_BUDGET,
                      max_context_tokens=getattr(llm, "context_window", None))
-    return await run_subagent(message, llm, registry=make_registry(spec.tools, node_id, spec.metrics),
-                              system_prompt=system_prompt(agent_prompt(name), *sections),
+    registry = make_registry(spec.tools, node_id, spec.metrics)
+    sp = SystemPromptAssembly()
+    for order, text in enumerate((worker_prompt(name, registry, node_id), *sections)):
+        if text:
+            sp.register_section(f"s{order}", order, text)
+    return await run_subagent(message, llm, registry=registry, system_prompt=sp,
                               loop_budget=budget, session=session)
 
 

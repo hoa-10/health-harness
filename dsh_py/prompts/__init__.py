@@ -52,17 +52,6 @@ MULTIPLE_CHOICE = (
     "with a final line exactly in the form `Answer: <letter>`."
 )
 
-# appended to the domain specialists' prompts (activity / sleep / cardio): how to use the shared analysis tools
-SPECIALIST_METHOD = (
-    "How to work: start from the data profile in the input and read values with the data tools only as far as "
-    "your question needs. Then pick the analysis tool that matches the question: summarize for the level over a "
-    "period; baseline_compare for a change against the user's own history; compare_periods for two periods; "
-    "cohort_position for a place within the population (only for metrics with a cohort reference), compare_ranges "
-    "for explicit dates, and trend_range for numerical changes over time. Interpret the numeric output yourself and "
-    "show which values support the conclusion; no tool label is an answer. If a metric has no records, say so rather "
-    "than estimating it."
-)
-
 LEAD = Template(load("lead"))  # $agents
 
 
@@ -73,7 +62,7 @@ def clock_note(now: datetime | None = None) -> str:
 
 # --- planned pipeline -------------------------------------------------------
 
-NODE = Template(load("hard/node"))          # $node_id
+NODE = Template(load("hard/node"))          # every worker: $agent, $role, $metrics, $notes, $tools, $files
 DECIDE = load("hard/decide")                # the planner deciding the final answer from the tasks' conclusions
 VERIFY = load("hard/verify")                # fresh-context evidence-ledger review
 

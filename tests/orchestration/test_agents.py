@@ -6,7 +6,7 @@ import json
 import pytest
 
 from dsh_py.orchestration import agents as ha
-from dsh_py.prompts import DECIDE, MULTIPLE_CHOICE, ROLE, SPECIALIST_METHOD
+from dsh_py.prompts import DECIDE, MULTIPLE_CHOICE
 from dsh_py.orchestration.dag import DEFAULT_CONCLUSION
 
 
@@ -26,8 +26,31 @@ def test_catalog_lists_every_planned_agent_and_prompts_exist():
         assert f"- {name}:" in text
     assert "Tools:" not in text and "Metrics:" not in text           # capability prose only
     assert "rhr" not in text and "steps" not in text                 # no metric identifiers bias routing
+
+
+
+def worker_registry(name):
+    from dsh_py.engine.tools import ToolRegistry
+    from dsh_py.wearable import create_wearable_tools
+    from dsh_py.wearable.data import WearableBundle
+    spec, registry = ha.AGENTS[name], ToolRegistry()
+    for d in create_wearable_tools(WearableBundle(), list(spec.tools), spec.metrics, fs=None, shell=None, work_dir=None):
+        registry.register(d)
+    return registry
+
+
+def test_worker_prompt_states_role_domain_tools_and_contract_without_contradictions():
     for name, spec in ha.AGENTS.items():
-        assert ha.agent_prompt(name).startswith(f"You are {name}.") if spec.prompt_file else ha.agent_prompt(name) == ROLE
+        registry = worker_registry(name)
+        prompt = ha.worker_prompt(name, registry, node_id="n1")
+        assert prompt.startswith(f"You are {name}, one measurement worker") and spec.role in prompt
+        for t in registry.get_available_tools():                          # every tool it was given, described
+            assert f"- {t.name}: {t.description}" in prompt
+        assert "CONCLUSION:" in prompt and "EVIDENCE:" in prompt and "Missing:" in prompt
+        assert ("work/n1/" in prompt) == ("run_python" in spec.tools or "make_chart" in spec.tools)
+    for gone in ("delegated subagent", "approval", "same language", "recommend", "Medical safety"):
+        assert gone not in ha.NODE.template, gone                         # engine notes and writer duties stay out
+    assert "Metrics you can read: steps," in ha.worker_prompt("activity_agent", worker_registry("activity_agent"))
 
 
 def test_agents_do_not_receive_benchmark_calibrated_or_answer_matching_tools():
@@ -39,7 +62,7 @@ def test_agents_do_not_receive_benchmark_calibrated_or_answer_matching_tools():
 
 def test_prompts_require_numeric_reasoning_instead_of_calibrated_labels():
     node_prompt = (ha._PROMPTS.parent / "hard" / "node.md").read_text(encoding="utf-8")
-    combined = "\n".join([MULTIPLE_CHOICE, SPECIALIST_METHOD, DEFAULT_CONCLUSION,
+    combined = "\n".join([MULTIPLE_CHOICE, DEFAULT_CONCLUSION,
                             node_prompt]).lower()
     assert "match_label_to_option" not in combined
     assert "option_screen" not in combined
@@ -47,7 +70,7 @@ def test_prompts_require_numeric_reasoning_instead_of_calibrated_labels():
     assert "label from the given list" not in combined
     assert "tool's label" not in combined
     assert "judgement your tools return" not in combined
-    assert "interpret the numeric" in combined
+    assert "the interpretation is yours" in combined
     assert not DECIDE.rstrip().endswith("thử")
 
 
@@ -90,8 +113,7 @@ def test_analysis_workers_can_compute_and_segment_without_calibrated_tools():
 def test_every_role_shares_general_analysis_principles_without_naming_tools_or_question_types():
     from dsh_py.prompts import ANALYSIS
     from dsh_py.wearable.tools import WEARABLE_TOOLS
-    for name in ha.AGENTS:
-        assert ANALYSIS in ha.system_prompt(ha.agent_prompt(name)).render()
+    assert ANALYSIS in ha.system_prompt(DECIDE).render()                  # the writer keeps them
     text = ANALYSIS.lower()
     assert not [t for t in WEARABLE_TOOLS if t in text]                 # the tools describe themselves
     for phrase in ("recovery", "excursion", "phenotype", "diagnosis", "concordance", "option"):

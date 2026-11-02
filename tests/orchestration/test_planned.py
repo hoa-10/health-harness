@@ -253,9 +253,9 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     # Each node ran with the prompt of the agent the planner chose; its input is its task and contract.
     (steps_user, steps_sys), (_, heart_sys), (link_user, link_sys) = calls(seen, "node")
     # Every worker runs with its own agent prompt.
-    assert steps_sys.startswith("You are activity_agent") and hp.SAFETY in steps_sys
+    assert steps_sys.startswith("You are activity_agent") and hp.SAFETY not in steps_sys
     assert heart_sys.startswith("You are cardio_agent")
-    assert link_sys.startswith(hp.ROLE) and "8420" in link_user   # code_agent sees parents
+    assert link_sys.startswith("You are code_agent") and "8420" in link_user   # code_agent sees parents
     assert json.loads(steps_user)[0]["text"].startswith("TASK: Do steps.\nMUST REPORT:\n- mean daily steps")
     assert "Analyse my health this month" in calls(seen, "writer")[0][0]
     assert "61.4 bpm" in res.nodes["heart"].conclusion
@@ -274,7 +274,7 @@ async def test_reasoning_flag_requires_a_rationale_and_success_check_then_forwar
 
     assert res.ok
     worker_input = calls(seen, "node")[0][0]
-    assert "WHY THIS TASK MATTERS:" in worker_input
+    assert "WHY THE LEAD NEEDS IT:" in worker_input
     assert "SUCCESS CHECK:" in worker_input
     assert "reasoning/contract" in stages(session)
 

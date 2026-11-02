@@ -51,7 +51,7 @@ async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path,
     async def complete(self, req):
         system = req.messages[0]["content"]
         seen.append((system, req.tools))
-        if "lead agent" in system:
+        if "You are the lead agent" in system:
             return _text(ONE_TASK)
         if "activity_agent" in system:
             return _text("CONCLUSION: Movement was steady.\nEVIDENCE: daily steps were consistent.")
@@ -60,7 +60,7 @@ async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path,
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await run_task("How active have I been recently?", provider=fake_provider(), workspace=tmp_path,
                             config=RunConfig(output_policy=False))
-    lead_calls = [tools for system, tools in seen if "lead agent" in system]
+    lead_calls = [tools for system, tools in seen if "You are the lead agent" in system]
     assert lead_calls and all(not tools for tools in lead_calls)          # the lead only thinks and plans
     assert len(result.state.plan.nodes) == 1 and result.state.assumptions == "'recently' = the last 28 days"
     assert result.state.answer == "Your movement was steady."
