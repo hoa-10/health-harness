@@ -588,6 +588,26 @@ def trajectory_profile(b: WearableBundle, m: str) -> dict[str, Any]:
     return out
 
 
+def blood_derived(b: WearableBundle) -> dict[str, Any]:
+    """Indices computed from the supplied blood panel, as numbers only (no cut-offs or flags here):
+    HOMA-IR = glucose (mg/dL) x insulin (uU/mL) / 405, TG/HDL ratio, non-HDL cholesterol = total - HDL."""
+    bl = b.blood
+    if not bl:
+        return {"available": False, "error": "no blood panel was supplied"}
+    need = {"homa_ir": ("glu", "ins"), "tg_hdl_ratio": ("tg", "hdl"), "non_hdl": ("chol", "hdl")}
+    calc = {"homa_ir": lambda: bl["glu"] * bl["ins"] / 405, "tg_hdl_ratio": lambda: bl["tg"] / bl["hdl"],
+            "non_hdl": lambda: bl["chol"] - bl["hdl"]}
+    derived, missing = {}, {}
+    for name, keys in need.items():
+        absent = [k for k in keys if k not in bl or (k == "hdl" and not bl[k])]
+        if absent:
+            missing[name] = absent
+        else:
+            derived[name] = _r(calc[name]())
+    return {"available": True, "markers": bl, "derived": derived, "not_computable": missing,
+            "method": "HOMA-IR = glu x ins / 405; TG/HDL = tg / hdl; non-HDL = chol - hdl (units as supplied)"}
+
+
 # --- D. cross-signal relationships ------------------------------------------
 
 def _lag_pairs(b: WearableBundle, ma: str, mb: str, lag: int,

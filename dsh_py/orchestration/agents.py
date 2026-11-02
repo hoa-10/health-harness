@@ -68,7 +68,8 @@ SUBAGENTS.register("correlation_agent", AgentSpec(
     ("query_metric", *RAW_RELATIONSHIP_TOOLS, "trajectory_profile", *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("clinical_agent", AgentSpec(
     "Interprets the supplied health context together with neutral wearable measurements, without diagnosing.",
-    (*_A, *_B, *COMPUTE), ALL_METRICS, prompt_file=True))
+    ("query_metric", "cohort_position", "compare_periods", "trajectory_profile", *GROUPS["I"], *COMPUTE),
+    ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",

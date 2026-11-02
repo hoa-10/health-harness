@@ -30,6 +30,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "F": ("option_screen", "match_label_to_option", "make_chart", "run_python"),
     "G": ("correlation_table", "pairwise_correlations"),
     "H": ("deviation_runs", "trajectory_profile"),
+    "I": ("blood_derived",),
 }
 WEARABLE_TOOLS: tuple[str, ...] = tuple(t for names in GROUPS.values() for t in names)
 ALL_METRICS: tuple[str, ...] = tuple(METRICS)
@@ -282,6 +283,10 @@ def create_wearable_tools(
                                "trend test, linear and quadratic fits (R2, curvature, turning day), highest and "
                                "lowest days. Use when the question is about the shape or direction of that course.",
                                MetricArg, lambda a: an.trajectory_profile(data(), metric(a.metric))),
+        "blood_derived": ("The supplied blood panel with indices computed from it: HOMA-IR, TG/HDL ratio and "
+                          "non-HDL cholesterol, as numbers without cut-offs. Use when a conclusion depends on "
+                          "insulin resistance or the lipid profile.",
+                          NoArgs, lambda a: an.blood_derived(data())),
         "change_point": ("Dates where a metric's window mean shifts, with the dates and mean of each segment "
                          "(binary segmentation). Use when the question is about when or how the level changed within "
                          "the window.",

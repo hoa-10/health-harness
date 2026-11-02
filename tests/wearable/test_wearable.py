@@ -345,3 +345,13 @@ def test_pairwise_correlations_summarises_groups_without_ranking_them():
     first, second = res["groups"]
     assert len(first["pairs"]) == 3 and first["mean_abs_r"] == 1.0 and first["min_abs_r"] == 1.0
     assert second["min_abs_r"] < 1.0 and "rank" not in json.dumps(res).replace("no ranking", "")
+
+
+def test_blood_derived_computes_indices_without_flags():
+    b = parse_wearable_input(make_input({"RHR": daily(5, lambda i: 60.0)}))
+    b.blood.update({"glu": 100.0, "ins": 20.25, "tg": 150.0, "hdl": 50.0, "chol": 200.0})
+    res = an.blood_derived(b)
+    assert res["derived"] == {"homa_ir": 5.0, "tg_hdl_ratio": 3.0, "non_hdl": 150.0}
+    assert "flag" not in json.dumps(res) and "resistant" not in json.dumps(res)
+    b.blood.pop("ins")
+    assert an.blood_derived(b)["not_computable"] == {"homa_ir": ["ins"]}
