@@ -432,7 +432,7 @@ async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, 
         calls.append(req)
         if len(calls) == 1:
             return LlmResponse(message={"role": "assistant", "content": [
-                {"type": "tool-call", "id": "c1", "name": "summarize", "arguments": json.dumps({"metric": "rhr"})}]})
+                {"type": "tool-call", "id": "c1", "name": "compare_periods", "arguments": json.dumps({"metric": "rhr", "period_a": "last_7", "period_b": "prior_21"})}]})
         return _text("Answer: A\nMean RHR 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
@@ -440,7 +440,7 @@ async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, 
                                    config=RunConfig(output_policy=False))
     trace = result.state.nodes["rhr"].trace
     call = next(t for t in trace if "call" in t)
-    assert call["call"] == "summarize" and '"rhr"' in call["args"]
+    assert call["call"] == "compare_periods" and '"rhr"' in call["args"]
     assert any("result" in t and '"mean"' in t["result"] for t in trace)
     assert any(t.get("end") == "completed" for t in trace) and any("say" in t for t in trace)
 

@@ -136,4 +136,4 @@ def test_no_tool_repeats_what_the_input_already_shows_or_another_tool_returns():
     gone = {"get_profile", "get_cohort_reference", "resolve_metric", "get_baselines"}
     assert gone.isdisjoint(WEARABLE_TOOLS)
     assert gone.isdisjoint(tool for spec in ha.AGENTS.values() for tool in spec.tools)
-    assert "get_history" in ha.AGENTS["activity_agent"].tools
+    assert "query_metric" in ha.AGENTS["activity_agent"].tools and "get_history" not in ha.AGENTS["activity_agent"].tools

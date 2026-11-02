@@ -485,7 +485,7 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
         tools_seen[node] = {t["name"] for t in req.tools or []}
         if last["role"] == "user":
             # activity_agent reaches outside its domain; code_agent draws a chart
-            return call("get_window", {"metric": "rhr"}) if node == "steps" else \
+            return call("cohort_position", {"metric": "rhr"}) if node == "steps" else \
                 call("make_chart", {"metrics": ["steps"], "name": "steps"})
         tool_results[node] = json.dumps(last["content"])
         return text(node_reply(8420, "steps"))
@@ -496,7 +496,7 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
     assert result.state.ok, result.error
     assert tools_seen["steps"] == set(ha.AGENTS["activity_agent"].tools)         # its own tool set
     assert tools_seen["link"] == set(ha.AGENTS["code_agent"].tools)
-    assert result.state.nodes["steps"].tools == ["get_window"]                   # the state records the calls
+    assert result.state.nodes["steps"].tools == ["cohort_position"]                   # the state records the calls
     assert result.state.nodes["link"].tools == ["make_chart"]
     assert "outside this agent's permitted metrics" in tool_results["steps"]     # domain = permission
     assert (tmp_path / "work" / "link" / "steps.svg").is_file()                  # wrote inside its own sandbox
