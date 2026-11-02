@@ -132,7 +132,7 @@ def parse_plan(text: str, agents: Collection[str] | None = None, default_agent: 
             must = []
         if not str(t.get("instructions", "")).strip():
             problems.append(f"task {nid!r}: instructions are empty")
-        agent = str(t.get("agent") or default_agent)
+        agent = str(t.get("agent") or default_agent).strip().strip("*`_ ").strip()   # models may bold the name
         if agents is not None and agent not in agents:
             problems.append(f"task {nid!r}: agent {agent!r} is not in the catalog {sorted(agents)}")
         deps = t.get("depends_on") or []
