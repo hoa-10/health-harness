@@ -290,3 +290,17 @@ def test_history_summary_reports_robust_statistics_not_a_percentile_usual_range(
     assert "median" in out and "nmad" in out and not any("p10" in k or "usual" in k for k in out)
     schemas = {d.name: d.to_schema().description for d in create_wearable_tools(b, list(WEARABLE_TOOLS), ["rhr"])}
     assert "p10" not in schemas["get_history"]
+
+
+def test_position_and_baseline_tools_return_numbers_without_a_threshold_label():
+    from dsh_py.wearable import create_wearable_tools
+    b = parse_wearable_input(make_input({"Steps": daily(60, lambda i: 9000 if i < 32 else 5000)}))
+    b.cohort["steps"] = {"_min": 1000, "p10": 4000, "p25": 6000, "p50": 8000, "p75": 10000, "p90": 12000, "_max": 20000}
+    tools = {d.name: d for d in create_wearable_tools(b, ["cohort_position", "baseline_compare"], ("steps",),
+                                                      fs=None, shell=None, work_dir=None)}
+    pos = json.loads(tools["cohort_position"].execute(tools["cohort_position"].parameters(metric="steps"), None))
+    base = json.loads(tools["baseline_compare"].execute(tools["baseline_compare"].parameters(metric="steps"), None))
+    assert "percentile" in pos and not {"tertile", "near_boundary"} & set(pos)
+    assert "robust_z" in base and "pct_change" in base and "label" not in base
+    for d in tools.values():
+        assert "label" not in d.description and "tertile" not in d.description

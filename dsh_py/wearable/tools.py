@@ -15,6 +15,12 @@ from dsh_py.engine.tools.schema import ToolDefinition, ToolRunContext, define_to
 from dsh_py.wearable import analysis as an
 from dsh_py.wearable.data import METRICS, WearableBundle, resolve_metric
 
+
+def _numbers_only(result: dict, measured: str, labels: tuple[str, ...]) -> dict:
+    """Drop the category a fixed threshold derived from the numbers; the agent reads the numbers itself.
+    A result without its measurement (no data, no reference) keeps its status as it is."""
+    return {k: v for k, v in result.items() if k not in labels} if measured in result else result
+
 GROUPS: dict[str, tuple[str, ...]] = {
     "A": ("get_window", "get_history", "query_metric", "data_coverage"),
     "B": ("summarize", "cohort_position", "baseline_compare", "compare_periods", "compare_ranges", "trend_range"),
@@ -218,14 +224,15 @@ def create_wearable_tools(
         "summarize": ("Mean, median, min, max, std and n of a metric over the window or the history. Use when one "
                       "overall level or distribution is enough.",
                       SummarizeArgs, lambda a: an.summarize(data(), metric(a.metric), a.scope)),
-        "cohort_position": ("Where the user sits in the population for one metric: cohort percentile of the window "
-                             "mean/median and its tertile label (lowest / middle / highest third). Use when the question "
-                             "asks whether the user is low, typical or high relative to the population.",
-                            PositionArgs, lambda a: an.cohort_position(data(), metric(a.metric), a.stat)),
-        "baseline_compare": ("Whether the window differs from the user's own usual level: robust z-score, % change "
-                              "and a label (within usual range / above / below baseline). Use when comparing the current "
-                              "28-day window with the user's own history.",
-                             MetricArg, lambda a: an.baseline_compare(data(), metric(a.metric))),
+        "cohort_position": ("Where the user sits in the population for one metric: the cohort percentile of the "
+                             "window mean/median. Use when the question asks how the user compares with the population.",
+                            PositionArgs, lambda a: _numbers_only(an.cohort_position(data(), metric(a.metric), a.stat),
+                                                                   "percentile", ("tertile", "near_boundary"))),
+        "baseline_compare": ("How the window compares with the user's own usual level: window and history medians, "
+                              "robust z-score and % change. Use when comparing the current 28-day window with the "
+                              "user's own history.",
+                             MetricArg, lambda a: _numbers_only(an.baseline_compare(data(), metric(a.metric)),
+                                                                 "robust_z", ("label",))),
         "compare_periods": ("Difference, % change and effect size (Cohen's d) of a metric between two periods. Use when "
                             "comparing named periods such as first_half, second_half, last_7 or prior_21.",
                             PeriodArgs, lambda a: an.compare_periods(data(), metric(a.metric), a.period_a, a.period_b)),
