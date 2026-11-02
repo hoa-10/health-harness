@@ -627,9 +627,21 @@ def correlation_table(b: WearableBundle, ma: str, mb: str, max_lag: int = 3,
     }
 
 
+def _group(b: WearableBundle, group: Sequence[str], period: str) -> dict[str, Any]:
+    """Same-day Spearman for each pair inside one group of metrics, with the mean and smallest |r|."""
+    pairs = [{"pair": [ma, mb], **_lagged(b, ma, mb, 0, period)[0]} for ma, mb in combinations(group, 2)]
+    rs = [abs(p["r"]) for p in pairs if p.get("r") is not None]
+    return {"group": list(group), "pairs": pairs, "mean_abs_r": _r(statistics.fmean(rs)) if rs else None,
+            "min_abs_r": _r(min(rs)) if rs else None, "pairs_with_r": len(rs)}
+
+
 def pairwise_correlations(b: WearableBundle, metrics: Sequence[str], period: str = "window",
-                          max_lag: int = 0) -> dict[str, Any]:
-    """Raw Spearman coefficient for every requested metric pair (same day, and at each lag up to max_lag)."""
+                          max_lag: int = 0, groups: Sequence[Sequence[str]] = ()) -> dict[str, Any]:
+    """Raw Spearman coefficient for every requested metric pair (same day, and at each lag up to max_lag);
+    for each group of metrics, its same-day pairs with their mean and smallest |r| (no ranking)."""
+    if groups:
+        return {"groups": [_group(b, g, period) for g in groups], "period": period,
+                "method": f"Spearman over {period} days, same day, for every pair inside each group; no ranking"}
     rows = []
     for ma, mb in combinations(metrics, 2):
         by_lag = _lagged(b, ma, mb, max_lag, period)

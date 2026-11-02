@@ -132,6 +132,8 @@ class RelationArgs(LagArgs):
 class PairwiseArgs(MetricsArg):
     period: Literal["window", "history"] = _RELATION_PERIOD
     max_lag: int = Field(default=0, ge=0, le=7, description="Also report every lag up to this many days (0 = same day).")
+    groups: list[list[str]] | None = Field(default=None, description="Instead of all pairs: groups of 3+ metrics; "
+                                           "each gets its same-day pairs with their mean and smallest |r|.")
 
 
 class RankArgs(MetricsArg):
@@ -306,10 +308,12 @@ def create_wearable_tools(
                               RelationArgs, lambda a: an.correlation_table(
                                   data(), metric(a.metric_a), metric(a.metric_b), a.max_lag, a.period)),
         "pairwise_correlations": ("Raw Spearman coefficient and overlap count for every requested metric pair, "
-                                  "same day and optionally at each lead/lag. Does not rank pairs or classify strength. "
-                                  "Use when three or more candidate metrics must be compared.",
+                                  "same day and optionally at each lead/lag; or, for given groups of metrics, each "
+                                  "group's pairs with mean and smallest |r|. No ranking. Use when several candidate "
+                                  "pairs or groups must be compared.",
                                   PairwiseArgs, lambda a: an.pairwise_correlations(
-                                      data(), many(a.metrics), a.period, a.max_lag)),
+                                      data(), many(a.metrics), a.period, a.max_lag,
+                                      [many(g) for g in a.groups or []])),
         # E. health inference
         "blood_panel_assess": ("Each blood marker flagged against clinical cut-offs, plus derived HOMA-IR, TG/HDL and "
                                "non-HDL.",

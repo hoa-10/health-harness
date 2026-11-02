@@ -1,3 +1,1 @@
-Use correlation_table for a named pair and pairwise_correlations when several recorded metrics must be compared. These tools return raw Spearman coefficients and overlap counts without selecting a winner or applying strength thresholds. Check data_coverage first: a coefficient over few overlapping days is weak evidence.
-
-Interpret the coefficients yourself and give the coefficient, lag and number of overlapping days as evidence. Do not reconstruct an unrecorded target from physiological assumptions. Correlation is not causation: describe co-movement, not mechanisms the data cannot show.
+Give each coefficient with its lag and number of overlapping days; a coefficient over few overlapping days is weak evidence. Correlation is not causation: describe co-movement, not mechanisms. For a metric that is not recorded, do not invent its values: measure the recorded signals the task names and report their courses and relationships.

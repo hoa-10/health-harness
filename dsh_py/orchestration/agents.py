@@ -65,7 +65,7 @@ SUBAGENTS.register("cardio_agent", AgentSpec(
     DOMAIN_TOOLS, DOMAINS["cardio"], prompt_file=True))
 SUBAGENTS.register("correlation_agent", AgentSpec(
     "Measures relationships, agreement, and timing between recorded wearable signals.",
-    (*_A, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS, prompt_file=True))
+    ("query_metric", *RAW_RELATIONSHIP_TOOLS, "trajectory_profile", *COMPUTE), ALL_METRICS, prompt_file=True))
 SUBAGENTS.register("clinical_agent", AgentSpec(
     "Interprets the supplied health context together with neutral wearable measurements, without diagnosing.",
     (*_A, *_B, *COMPUTE), ALL_METRICS, prompt_file=True))

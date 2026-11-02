@@ -336,3 +336,12 @@ def test_compare_periods_tool_gives_cohens_d_without_a_size_label():
     tool = create_wearable_tools(b, ["compare_periods"], fs=None, shell=None, work_dir=None)[0]
     res = json.loads(tool.execute(tool.parameters(metric="rhr", period_a="second_half", period_b="first_half"), None))
     assert "cohens_d" in res and "effect_size" not in res
+
+
+def test_pairwise_correlations_summarises_groups_without_ranking_them():
+    b = parse_wearable_input(make_input({"RHR": daily(28, lambda i: 60 + i), "Stress": daily(28, lambda i: 20 + i),
+                                         "Steps": daily(28, lambda i: 9000 - 50 * i), "HRV": daily(28, lambda i: (i * 7) % 11)}))
+    res = an.pairwise_correlations(b, [], groups=[["rhr", "avg_stress_level", "steps"], ["rhr", "hrv", "steps"]])
+    first, second = res["groups"]
+    assert len(first["pairs"]) == 3 and first["mean_abs_r"] == 1.0 and first["min_abs_r"] == 1.0
+    assert second["min_abs_r"] < 1.0 and "rank" not in json.dumps(res).replace("no ranking", "")
