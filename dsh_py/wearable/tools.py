@@ -222,10 +222,10 @@ def create_wearable_tools(
                         "optionally with its last N days. Use when comparing the current window with the user's "
                         "personal baseline.",
                         HistoryArgs, lambda a: an.get_history(data(), metric(a.metric), a.last_days)),
-        "query_metric": ("One metric over any explicit date range (inclusive): its daily values, a summary, or one "
-                         "aggregate (mean, median, sum, min, max with its date, count of days above or below a "
-                         "threshold), optionally per month or week. Reports how many days in the range have records. "
-                         "Use when the question gives explicit dates or needs grouped or threshold-based results.",
+        "query_metric": ("Read one metric over any date range, window or history included: daily values, a "
+                         "summary, or one aggregate (mean, median, sum, min/max with date, days above or below a "
+                         "threshold), optionally per week or month, with days recorded. Use when you need a "
+                         "metric's values or level over a period.",
                          QueryArgs, lambda a: an.query_metric(data(), metric(a.metric), a.start_date, a.end_date,
                                                               a.operation, a.comparator, a.threshold, a.group_by)),
         "data_coverage": ("Valid days, longest gap, continuity and availability per metric in the window. "
@@ -246,7 +246,8 @@ def create_wearable_tools(
                                                                  "robust_z", ("label",))),
         "compare_periods": ("Difference, % change and effect size (Cohen's d) of a metric between two periods. Use when "
                             "comparing named periods such as first_half, second_half, last_7 or prior_21.",
-                            PeriodArgs, lambda a: an.compare_periods(data(), metric(a.metric), a.period_a, a.period_b)),
+                            PeriodArgs, lambda a: _numbers_only(an.compare_periods(data(), metric(a.metric), a.period_a,
+                                                                                    a.period_b), "cohens_d", ("effect_size",))),
         "compare_ranges": ("A metric's level in one explicit date range against another: mean and median of each "
                            "(with days recorded), their difference and % change. Use when both comparison intervals are "
                            "given as explicit calendar dates.",

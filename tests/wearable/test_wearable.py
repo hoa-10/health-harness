@@ -327,3 +327,11 @@ def test_trajectory_profile_gives_numbers_not_a_shape_name():
     assert len(res["weekly_means"]) == 4 and res["quadratic"]["r2"] > res["linear"]["r2"]
     assert res["quadratic"]["vertex_inside_window"] and abs(res["max"]["day_index"] - 14) <= 1
     assert "label" not in json.dumps(res)
+
+
+def test_compare_periods_tool_gives_cohens_d_without_a_size_label():
+    from dsh_py.wearable import create_wearable_tools
+    b = parse_wearable_input(make_input({"RHR": daily(28, lambda i: 60 + (i >= 14) * 5 + i % 2)}))
+    tool = create_wearable_tools(b, ["compare_periods"], fs=None, shell=None, work_dir=None)[0]
+    res = json.loads(tool.execute(tool.parameters(metric="rhr", period_a="second_half", period_b="first_half"), None))
+    assert "cohens_d" in res and "effect_size" not in res
