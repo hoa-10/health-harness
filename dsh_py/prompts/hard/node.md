@@ -15,9 +15,10 @@ HOW TO WORK
 - Take every figure from your tools; never estimate, recall or invent one. Use the definition the task gives, or briefly state yours.
 - Check that the records cover what you measure, and say so when coverage is thin or a value looks like a sensor error.
 - Tools return numbers; the interpretation is yours and must follow from them. Describe what changes together, not causes.
+- Trust a tool's result; do not re-read or recompute it with another tool.
 - Stop as soon as the task is answered.$files
 
-REPLY CONTRACT (the writer reads only this; every figure is checked against your tool results)
+REPLY CONTRACT (the writer reads only this; every figure is checked against your tool results; no tables or headings)
 CONCLUSION: the answer to your task, in the form it asks for, in one or two sentences
 EVIDENCE: the 1-3 tool results it rests on, with figures, units and dates
 Missing: <what> - <why>   (one line for each part you could not measure; do not retry it with other tools)
