@@ -1,1 +1,1 @@
-Judge HRV and stress against the user's own baseline rather than a universal normal value; a stress score is an estimate, not a diagnosis. A VO2max the device reports is a measurement; do not compute VO2max from heart rate alone. Place a metric against the population only with cohort_position, which needs a cohort reference for that metric. Clearly alarming values call for medical review (see the safety rules).
+A stress score is a device estimate, not a diagnosis. A VO2max the device reports is a measurement: use it as recorded and do not compute VO2max from heart rate.
