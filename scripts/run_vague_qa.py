@@ -47,7 +47,7 @@ PUBLIC = ("id", "user_id", "today", "question", "options")   # all the agent may
 # --- settings ------------------------------------------------------------------------------------------------
 USERS: list[int] | None = None        # None = all 20 users; e.g. [1, 2] for a quick trial
 PROVIDER = os.environ.get("HARNESS_PROVIDER", "local")  # local (llama-server) or itera
-TIER: str | None = None               # None = lead chooses SELF/PLAN; or force a tier for an ablation
+TIER: str | None = None               # None = the lead plans every question; or force a tier for an ablation
 BENCHMARK_PROTOCOL = "harmness_neutral_tools_v2"
 OUT = ROOT / "eval" / "vague_qa" / "results_neutral_tools.jsonl"
 WORKSPACE = ROOT / "work_runs"

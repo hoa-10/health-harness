@@ -201,7 +201,7 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
                       inner_parallel: int = 1, protocol: str = "legacy", traces_dir: Path | None = None,
                       routing: str = "lead") -> dict:
     t = time.time()
-    # The lead chooses SELF/PLAN; saved router results are historical data only.
+    # The lead plans every request; saved router results are historical data only.
     config = ablation_config(protocol, max_parallel=inner_parallel, literature_search=not offline)
     res = await run_task(row["question"], provider=provider, workspace=str(workspace),
                          routing=routing, config=config)

@@ -1,52 +1,24 @@
-"""Protocol for the lead agent's first response."""
+"""The lead agent: a tool-free planner. It thinks about the request and writes a DAG plan whose size fits the
+request (one task for a narrow request, parallel and dependent tasks for a broad one)."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from dataclasses import replace
-from typing import Any, Literal
+from typing import Any
 
 from dsh_py import prompts as hp
-from dsh_py.engine.agent.subagent import SubagentResult, run_subagent
+from dsh_py.engine.agent.subagent import run_subagent
 from dsh_py.orchestration import agents as ha
 from dsh_py.orchestration.dag import PlanError, TaskNode, parse_plan
 from dsh_py.orchestration.planned import agent_problems
 
-
-@dataclass(frozen=True)
-class LeadReply:
-    mode: Literal["SELF", "PLAN"]
-    reason: str
-    assumptions: str
-    warning: str = ""
+_ASSUMPTIONS = re.compile(r"(?im)^\s*ASSUMPTIONS:\s*(.*)$")
 
 
-_MODE = re.compile(r"^MODE:\s*(SELF|PLAN)\s*-\s*(.+)$", re.I)
-_ASSUMPTIONS = re.compile(r"^ASSUMPTIONS:\s*(.*)$", re.I)
-
-
-def parse_lead_reply(text: str) -> LeadReply:
-    """Only the first two lines control the run; malformed output safely means SELF."""
-    lines = text.strip().splitlines()
-    mode = _MODE.fullmatch(lines[0].strip()) if lines else None
-    assumptions = _ASSUMPTIONS.fullmatch(lines[1].strip()) if len(lines) > 1 else None
-    if mode is None:
-        return LeadReply("SELF", "mode line missing or malformed", assumptions.group(1) if assumptions else "none",
-                         "missing or invalid MODE; defaulted to SELF")
-    return LeadReply(mode.group(1).upper(), mode.group(2).strip(),
-                     assumptions.group(1).strip() if assumptions else "none",
-                     "" if assumptions else "missing ASSUMPTIONS line")
-
-
-def strip_lead_protocol(text: str) -> str:
-    """Keep mode metadata in state, not in the user-facing answer."""
-    lines = text.splitlines()
-    if lines and _MODE.fullmatch(lines[0].strip()):
-        lines = lines[1:]
-        if lines and _ASSUMPTIONS.fullmatch(lines[0].strip()):
-            lines = lines[1:]
-    return "\n".join(lines).strip()
+def plan_assumptions(text: str) -> str:
+    """The plan's one-line record of the choices the lead made; "none" when it gave none."""
+    found = _ASSUMPTIONS.search(text)
+    return found.group(1).strip() if found and found.group(1).strip() else "none"
 
 
 def validate_lead_plan(text: str, max_tasks: int, literature_search: bool,
@@ -66,38 +38,21 @@ def validate_lead_plan(text: str, max_tasks: int, literature_search: bool,
     return nodes
 
 
-async def run_lead_agent(request: str, llm: Any, make_registry: ha.MakeRegistry,
-                         literature_search: bool, session: Any, *, force_self: bool = False,
-                         output_format: str = "", multiple_choice: bool = False) -> tuple[SubagentResult, LeadReply]:
-    """One model call chooses mode; SELF retains the same tool-using ReAct turn."""
-    first: list[LeadReply] = []
+def fallback_plan(request: str) -> list[TaskNode]:
+    """When the lead cannot produce a valid plan twice, one general computation task still answers: the
+    run stays a plan (no agent answers outside the DAG)."""
+    question = ("Answer the user's request below from their recorded data, measuring only what the answer "
+                "depends on.\n\n" + request.strip())
+    return [TaskNode(id="answer", title="answer", instructions=question, depends_on=(),
+                     must_report=("the measured finding that answers the request",), agent="code_agent",
+                     question=question, rationale="no valid plan was produced; one task answers directly")]
 
-    async def observe(messages: Any, tools: Any, signal: Any) -> Any:
-        response = await llm(messages, tools, signal)
-        if not first:
-            text = "\n".join(block.get("text", "") for block in response.message.get("content", [])
-                             if isinstance(block, dict) and block.get("type") == "text")
-            parsed = parse_lead_reply(text)
-            first.append(parsed)
-            if parsed.mode == "PLAN" and not force_self:
-                # A PLAN reply is a terminal handoff. Ignore any accidental tool calls in that same reply.
-                response.message = {**response.message, "content": [block for block in response.message.get("content", [])
-                                   if not isinstance(block, dict) or block.get("type") != "tool-call"]}
-        return response
 
-    for attr in ("context_window", "max_output_tokens"):
-        if hasattr(llm, attr):
-            setattr(observe, attr, getattr(llm, attr))
+async def write_lead_plan(request: str, llm: Any, literature_search: bool, feedback: str = "") -> str:
+    """One tool-free call: the lead reads the request and its context and replies with the plan."""
     prompt = hp.LEAD.substitute(agents=ha.catalog_text(literature_search))
-    instructions = ("\n\nFor this retry, use MODE: SELF and answer with your tools. Do not create tasks."
-                    if force_self else "")
-    spec = ha.SUBAGENTS.get(ha.GENERAL)
-    result = await run_subagent(
-        request + instructions, observe,
-        registry=make_registry(spec.tools, "lead", spec.metrics),
-        system_prompt=ha.system_prompt(None, prompt, hp.DIRECT_MULTIPLE_CHOICE if multiple_choice else "",
-                                       output_format, include_analysis=False),
-        loop_budget=replace(ha.LEAD_BUDGET, max_context_tokens=getattr(llm, "context_window", None)),
-        session=session,
-    )
-    return result, (first[0] if first else LeadReply("SELF", "no response", "none", "lead returned no mode"))
+    result = await run_subagent(request + feedback, llm,
+                                system_prompt=ha.system_prompt(None, prompt, include_analysis=False))
+    if result.stop_reason != "completed":
+        raise PlanError([f"lead stopped: {result.stop_reason}: {result.output[:200]}"])
+    return result.output

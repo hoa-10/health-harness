@@ -1,4 +1,4 @@
-"""Task runner: one lead response chooses SELF or PLAN.
+"""Task runner: a tool-free lead agent plans every request as a DAG sized to it.
 
     # Qwen3.8-27B on IteraCompute
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=iteracompute())
@@ -23,7 +23,7 @@ from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
 from dsh_py.orchestration.direct import run_direct
 from dsh_py.orchestration.dag import PlanError
-from dsh_py.orchestration.lead import run_lead_agent, strip_lead_protocol, validate_lead_plan
+from dsh_py.orchestration.lead import fallback_plan, plan_assumptions, validate_lead_plan, write_lead_plan
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
@@ -134,7 +134,7 @@ async def run_task(
     bundle = parse_wearable_input(task)
     model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
 
-    # Lead chooses SELF/PLAN in its first response. An explicit tier is retained
+    # The tool-free lead plans every request as a DAG sized to it. An explicit tier is retained
     # only for controlled ablations; no external router is consulted.
     if routing == "lead":
         decision_data = {"tier": "lead", "model": "lead", "forced": False}
@@ -185,64 +185,36 @@ async def run_task(
     # 2. Routing selects an execution policy as well as effort. Small requests
     # avoid planner and writer round trips; only hard requests pay for a plan.
     if routing == "lead":
+        # The lead only thinks and plans (no tools); every request runs as a DAG sized to it.
         request = f"{model_input}\n\n{state.input.clock}"
         options = getattr(bundle, "options", None) or {}
         lead_llm = budget.wrap(role_llm("hard", thinking=True))
-        result, mode = await run_lead_agent(request, lead_llm, make_registry, cfg.literature_search,
-                                             session, output_format=output_format, multiple_choice=bool(options))
-        state.mode, state.mode_reason, state.assumptions = mode.mode, mode.reason, mode.assumptions
-        session.append("pipeline/step", {"stage": "lead/mode", "data": asdict(mode)})
-        if result.stop_reason != "completed":
-            state.failure = f"lead stopped: {result.stop_reason}"
-        elif mode.mode == "PLAN":
-            plan_text = result.output
-            nodes = None
-            for attempt in (1, 2):
-                try:
-                    nodes = validate_lead_plan(plan_text, cfg.max_tasks, cfg.literature_search, options)
-                    break
-                except PlanError as error:
-                    session.append("pipeline/step", {"stage": "plan/invalid", "data": {
-                        "attempt": attempt, "problems": error.problems}})
-                    if attempt == 1:
-                        retry_prompt = health_agents.system_prompt(None, health_prompts.LEAD.substitute(
-                            agents=health_agents.catalog_text(cfg.literature_search)), include_analysis=False)
-                        retry = await run_subagent(
-                            request + "\n\nYour plan was rejected: " + "; ".join(error.problems)
-                            + "\nReturn a corrected MODE: PLAN reply with task blocks. No tools.",
-                            lead_llm, system_prompt=retry_prompt,
-                        )
-                        plan_text = retry.output
-            if nodes is not None:
-                await run_planned(
-                    state, level=None, session=session,
-                    planner_llm=lead_llm, node_llm=role_llm("node"),
-                    writer_llm=role_llm("hard", thinking=True),
-                    verifier_llm=role_llm("hard"), make_registry=make_registry,
-                    config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-                    prepared_plan=nodes,
-                )
-            else:
-                session.append("pipeline/step", {"stage": "plan/fallback-self", "data": {}})
-                state.mode, state.mode_reason = "SELF", "invalid plan after one retry"
-                session.append("pipeline/step", {"stage": "lead/mode", "data": {
-                    "mode": state.mode, "reason": state.mode_reason, "assumptions": state.assumptions,
-                    "warning": "plan validation failed twice"}})
-                result, _ = await run_lead_agent(request, lead_llm, make_registry, cfg.literature_search,
-                                                  session, force_self=True, output_format=output_format,
-                                                  multiple_choice=bool(options))
-                state.answer = strip_lead_protocol(result.output)
-                state.nodes["lead"] = NodeState(
-                    "lead", health_agents.GENERAL, request, status="done", attempts=2,
-                    conclusion=state.answer, tools=health_agents.tools_called(session.events),
-                    trace=health_agents.trace_of(session.events))
-        else:
-            state.answer = strip_lead_protocol(result.output)
-            node = NodeState("lead", health_agents.GENERAL, request, status="done", attempts=1,
-                             conclusion=state.answer, tools=health_agents.tools_called(session.events),
-                             trace=health_agents.trace_of(session.events), started_at=time.time(),
-                             finished_at=time.time())
-            state.nodes[node.id] = node
+        nodes, feedback = None, ""
+        for attempt in (1, 2):
+            try:
+                plan_text = await write_lead_plan(request, lead_llm, cfg.literature_search, feedback)
+                state.assumptions = plan_assumptions(plan_text)
+                nodes = validate_lead_plan(plan_text, cfg.max_tasks, cfg.literature_search, options)
+                break
+            except PlanError as error:
+                session.append("pipeline/step", {"stage": "plan/invalid", "data": {
+                    "attempt": attempt, "problems": error.problems}})
+                feedback = ("\n\nYour previous plan was rejected: " + "; ".join(error.problems)
+                            + "\nReply with a corrected plan in the same format.")
+        if nodes is None:
+            nodes = fallback_plan(model_input)
+            session.append("pipeline/step", {"stage": "plan/fallback", "data": {"tasks": len(nodes)}})
+        state.mode, state.mode_reason = "PLAN", f"{len(nodes)} task(s)"
+        session.append("pipeline/step", {"stage": "lead/plan", "data": {
+            "tasks": len(nodes), "assumptions": state.assumptions}})
+        await run_planned(
+            state, level=None, session=session,
+            planner_llm=lead_llm, node_llm=role_llm("node"),
+            writer_llm=role_llm("hard", thinking=True),
+            verifier_llm=role_llm("hard"), make_registry=make_registry,
+            config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
+            prepared_plan=nodes,
+        )
     elif tier in {"easy", "medium"}:
         await run_direct(
             state,

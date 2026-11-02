@@ -9,7 +9,7 @@ Configuration is read from ``.env`` and the process environment:
 ``HARNESS_PROVIDER`` (local | itera), ``HARNESS_WORKERS`` (questions in parallel; default 1 for a local
 server, 4 for IteraCompute), ``HARNESS_PROTOCOL`` (legacy | verify_repair | ...), ``E2E_TEMPERATURE``,
 and the provider's own keys (``LOCAL_LLM_BASE_URL``, ``LOCAL_LLM_MODEL``, ``ITERACOMPUTE_API_KEY``, ...).
-The lead agent chooses SELF or PLAN. Results go to work_runs/harness_wearableqa_<provider>_lead.jsonl (+ _report.txt); rerunning
+The lead agent plans each question as a DAG. Results go to work_runs/harness_wearableqa_<provider>_lead.jsonl (+ _report.txt); rerunning
 resumes, skipping finished questions.
 """
 

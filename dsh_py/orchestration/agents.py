@@ -94,7 +94,6 @@ LEVEL_LOOP_BUDGETS: dict[str, LoopBudget] = {
     "medium": LoopBudget(max_steps=4, max_tool_calls=4, max_tool_errors=2, max_no_progress_steps=2),
     "hard": LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2),
 }
-LEAD_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
 WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
 # Compatibility for callers that display the old setting.
 LEVEL_STEPS: dict[str, int] = {level: budget.max_steps or 1 for level, budget in LEVEL_LOOP_BUDGETS.items()}

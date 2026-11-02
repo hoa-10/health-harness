@@ -288,7 +288,7 @@ async def test_runner_ignores_external_router_keys_and_uses_lead(tmp_path, monke
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task("x", provider=local_qwen(), workspace=tmp_path)
     assert result.tier == "lead" and result.decision["model"] == "lead"
-    assert route_keys == [] and len(executor_prompts) == 1
+    assert route_keys == [] and "You are the lead agent" in executor_prompts[0]
     assert "Tiers:" not in executor_prompts[0]
 
 

@@ -218,27 +218,27 @@ async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monke
 
     async def complete(self, req):
         system = req.messages[0]["content"]
-        if "You are the planner" in system:
-            reply = json.dumps({"tasks": [{"id": "heart", "agent": "cardio_agent", "depends_on": [],
-                                            "instructions": "Answer the request.",
-                                            "must_report": ["a supported conclusion"]}]})
+        if "You are the lead agent" in system:
+            seen["lead_tools"] = req.tools
+            reply = ("ASSUMPTIONS: none\nTASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\n"
+                     "QUESTION: Measure mean resting heart rate over the window.\nPURPOSE: It answers the request.")
         elif "All tasks of the validated plan have finished" in system:
+            seen["writer_system"] = system
             reply = "Mean RHR is 61.\nAnswer: A"
         else:
             seen["tools"] = [t["name"] for t in req.tools or []]
-            seen["system"] = system
             seen["user"] = json.dumps(req.messages[-1]["content"])
-            reply = "Mean RHR is 61.\nAnswer: A"
+            reply = "CONCLUSION: mean RHR 61 bpm\nEVIDENCE: summarize rhr mean 61 bpm"
         return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": reply}]})
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task(text, provider=fake_provider(), workspace=tmp_path,
                                    config=runner.RunConfig(output_policy=False))
     assert routed == []  # no external routing call
+    assert not seen["lead_tools"]                      # the lead only plans
     assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
-    assert seen["tools"] == list(runner.health_agents.AGENTS["general_agent"].tools)
-    assert "Begin your final response" in seen["system"]
-    assert "End your reply" not in seen["system"]
+    assert seen["tools"] == list(runner.health_agents.AGENTS["cardio_agent"].tools)
+    assert "Answer:" in seen["writer_system"]
     assert result.state.choice == "A" and result.state.input.data.end == END
 
 
