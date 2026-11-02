@@ -29,9 +29,6 @@ from dsh_py.engine.agent.loop import LlmCallable
 from dsh_py.engine.agent.subagent import final_assistant_output, run_subagent
 from dsh_py.engine.session.log import SessionLog
 from dsh_py.engine.tools import ToolRegistry
-from dsh_py.evidence.cache import EvidenceCache
-from dsh_py.evidence.pipeline import evidence_record, gather_evidence
-from dsh_py.evidence.sources import Query
 from dsh_py.orchestration import agents as ha
 from dsh_py.orchestration.dag import DEFAULT_CONCLUSION, MAX_NODES, PlanError, TaskNode, parse_plan, plan_to_json, run_dag
 from dsh_py.state import NodeState, RunState, timeout
@@ -86,12 +83,6 @@ def agent_problems(
     """Plan rules that come from what the agents can do (beyond DAG structure).
     `unrecorded`: metrics the request asks about that have no window records."""
     problems: list[str] = []
-    dashboards = [n for n in nodes if n.agent == ha.DASHBOARD]
-    if len(dashboards) > 1:
-        problems.append(f"at most one {ha.DASHBOARD} task, got {len(dashboards)}")
-    for n in dashboards:
-        if not n.depends_on:
-            problems.append(f"task {n.id!r}: {ha.DASHBOARD} must depend on the tasks whose findings it displays")
     for n in nodes:
         contract = " ".join((n.question, n.instructions, n.conclude_as, *n.must_report))
         normalized_contract = re.sub(r"\s+", " ", contract).strip().casefold()
@@ -112,8 +103,6 @@ def agent_problems(
                 f"task {n.id!r}: answer selection belongs to the final synthesizer; "
                 "ask the worker for a neutral finding without option labels or answer text"
             )
-        if any(d in {x.id for x in dashboards} for d in n.depends_on):
-            problems.append(f"task {n.id!r} depends on a {ha.DASHBOARD} task, which produces no findings")
         if n.agent in ha.SPECIALISTS and (hit := unrecorded & set(mentioned_metrics(
                 " ".join((n.instructions, *n.must_report))))):
             problems.append(f"task {n.id!r}: {', '.join(sorted(hit))} has no records, so {n.agent} cannot measure "
@@ -123,11 +112,6 @@ def agent_problems(
                                   if m not in scope]):
             problems.append(f"task {n.id!r}: {n.agent} cannot read {', '.join(outside)}; give that measurement to "
                             "an agent whose role covers it")
-        if n.agent == ha.EVIDENCE:
-            try:
-                Query.from_dict(n.evidence_query or {})
-            except ValueError as e:
-                problems.append(f"task {n.id!r}: {e}")
     return problems
 
 
@@ -135,8 +119,7 @@ def _plan_record(nodes: list[TaskNode]) -> list[dict[str, Any]]:
     """What the state keeps of a plan: who does what, after what."""
     return [{"id": n.id, "agent": n.agent, "depends_on": list(n.depends_on), "question": n.question or n.instructions,
              **({"rationale": n.rationale, "purpose": n.purpose, "success_check": n.success_check}
-                if n.rationale else {}),
-             **({"evidence_query": n.evidence_query} if n.evidence_query else {})} for n in nodes]
+                if n.rationale else {})} for n in nodes]
 
 
 def task_message(node: TaskNode, request: str, parents: list[NodeState]) -> str:
@@ -157,7 +140,7 @@ def task_message(node: TaskNode, request: str, parents: list[NodeState]) -> str:
 
 def conclusion_block(ns: NodeState) -> str:
     """One task's outcome as the next reader (a dependent task, the decision) sees it."""
-    said = json.dumps(ns.evidence, ensure_ascii=False) if ns.evidence else ns.conclusion or "(no conclusion)"
+    said = ns.conclusion or "(no conclusion)"
     not_done = ns.missing + ns.problems
     return (f"TASK {ns.id} ({ns.agent}): {ns.question}\n{said}"
             + (f"\nNOT DELIVERED: {'; '.join(not_done)}" if not_done else ""))
@@ -310,8 +293,6 @@ async def run_planned(
     make_registry: ha.MakeRegistry,     # (tools, node id or None, permitted metrics) -> registry, sandboxed per node
     verifier_llm: LlmCallable | None = None,
     config: RunConfig | None = None,
-    evidence_cache: EvidenceCache | None = None,
-    evidence_http: Any = None,          # an httpx.AsyncClient for the evidence sources (tests inject one)
     prepared_plan: list[TaskNode] | None = None,
 ) -> None:
     """Run the planned pipeline, writing every outcome into `state`. Never raises
@@ -331,7 +312,7 @@ async def run_planned(
         if bundle is not None else frozenset()
     options = getattr(state.input.data, "options", None) or {}
     workspace = Path(state.input.workspace)
-    # Raw tool results per task: the source the answer's numbers are checked against, and a dashboard's
+    # Raw tool results per task: the source the answer's numbers are checked against, not the raw
     # data. Kept here, not in the state: the state keeps each task's conclusion.
     tool_texts: dict[str, list[str]] = {}
     tool_rows: dict[str, list[dict[str, Any]]] = {}
@@ -380,64 +361,9 @@ async def run_planned(
         ns.status, ns.finished_at = ("done" if ok else "failed"), time.time()
         return ns
 
-    async def run_dashboard(node: TaskNode, ns: NodeState, parents: list[NodeState]) -> NodeState:
-        """The dashboard agent sees only its parents' fact catalog (labels and
-        shape, no values, no raw data) and must return a valid reference spec."""
-        facts = {}
-        for p in parents:
-            if p.conclusion:
-                facts[f"{p.id}.report"] = {"statement": p.question, "result": p.conclusion, "unit": "", "scope": p.id}
-            facts.update({f"{p.id}.{r['id']}": r for r in tool_rows.get(p.id, [])})
-        gaps = {p.id: p.missing + p.problems for p in parents if not p.ok}
-        base = (f"TASK: {node.question or node.instructions}\n\n"
-                + json.dumps({"facts": ha.fact_catalog(facts), "gaps": gaps}, ensure_ascii=False))
-        prompt, ok = base, False
-        for attempt in range(1, cfg.max_node_attempts + 1):
-            ns.attempts = attempt
-            res = await ha.run_agent(node.agent, level, prompt, node_llm, make_registry, node_id=node.id)
-            try:
-                if res.stop_reason != "completed":
-                    raise ValueError(f"agent stopped ({res.stop_reason}): {res.output[:300]}")
-                ns.dashboard = ha.validate_dashboard_spec(ha.last_json_object(res.output, "components"), facts, gaps)
-                ns.problems, ok = [], True
-            except ValueError as e:
-                ns.problems = [str(e)]
-            trace("node/attempt", node=node.id, agent=node.agent, attempt=attempt, ok=ok, problems=ns.problems)
-            if ok:
-                break
-            prompt = base + "\n\n" + hp.NODE_RETRY.substitute(
-                problems="\n".join(f"- {p}" for p in ns.problems), previous=res.output[-4000:])
-        return finish(ns, ok)
-
-    cache_box: list[EvidenceCache] = [evidence_cache] if evidence_cache else []
-
-    async def run_evidence(node: TaskNode, ns: NodeState) -> NodeState:
-        """Fixed pipeline: cache -> whitelisted search -> judge -> cited summary -> store.
-        'no verified evidence' is a valid result (the node is done; the gap is reported)."""
-        if not cache_box:   # opened lazily: only runs whose plan needs evidence touch the cache
-            cache_box.append(EvidenceCache())
-        ns.attempts = 1
-        try:
-            result = await gather_evidence(node.evidence_query or {}, llm=node_llm, cache=cache_box[0],
-                                           client=evidence_http, trace=trace)
-        except Exception as e:  # noqa: BLE001 - malformed query, budget, provider error
-            ns.problems = [f"evidence pipeline failed: {type(e).__name__}: {e}"]
-            trace("node/attempt", node=node.id, agent=node.agent, attempt=1, ok=False, problems=ns.problems)
-            return finish(ns, False)
-        ns.evidence = evidence_record(result)
-        if result["status"] != "verified":
-            ns.missing = [f"no verified evidence: {result.get('reason', '')}".strip()]
-        trace("node/attempt", node=node.id, agent=node.agent, attempt=1, ok=True, status=result["status"],
-              citations=len(result.get("citations", [])), from_cache=result.get("from_cache", False))
-        return finish(ns, True)
-
     async def run_node(node: TaskNode, parents: list[NodeState]) -> NodeState:
         ns = state.nodes[node.id]
         ns.status, ns.started_at = "running", time.time()
-        if node.agent == ha.DASHBOARD:
-            return await run_dashboard(node, ns, parents)
-        if node.agent == ha.EVIDENCE:
-            return await run_evidence(node, ns)
         message = task_message(node, worker_request, parents)
         if feedback := repair_feedback.get(node.id):
             message += "\n\nVERIFICATION FEEDBACK:\n" + "\n".join(f"- {issue}" for issue in feedback)
@@ -509,25 +435,19 @@ async def run_planned(
 
             await run_dag(nodes, run_node, cfg.max_parallel)
 
-            # 3. Build the evidence ledger. Verification may repair affected workers,
+            # 3. Build the ledger of conclusions. Verification may repair affected workers,
             # then rebuild exactly the same ledger before synthesis.
-            def merge() -> tuple[list[NodeState], dict[str, Any], list[str], str, str]:
+            def merge() -> tuple[list[NodeState], list[str], str]:
                 done = list(state.nodes.values())
-                verified = {ns.id: ns.evidence for ns in done
-                            if ns.evidence and ns.evidence["status"] == "verified"}
                 artifacts = sorted({a for ns in done for a in ns.artifacts})
-                state.dashboard = next((ns.dashboard for ns in done if ns.dashboard), None)
                 trace("merge", concluded=[ns.id for ns in done if ns.conclusion],
-                      failed_tasks=[ns.id for ns in done if not ns.ok], artifacts=artifacts,
-                      dashboard=state.dashboard is not None)
-                if not any(ns.conclusion for ns in done) and not verified:
-                    raise PipelineFailure("no task produced any conclusion or verified evidence")
-                blocks = "\n\n".join(
-                    conclusion_block(state.nodes[n.id]) for n in nodes if n.agent != ha.DASHBOARD
-                )
-                return done, verified, artifacts, blocks, json.dumps(verified, ensure_ascii=False, indent=1)
+                      failed_tasks=[ns.id for ns in done if not ns.ok], artifacts=artifacts)
+                if not any(ns.conclusion for ns in done):
+                    raise PipelineFailure("no task produced any conclusion")
+                blocks = "\n\n".join(conclusion_block(state.nodes[n.id]) for n in nodes)
+                return done, artifacts, blocks
 
-            done, verified, artifacts, blocks, evidence_json = merge()
+            done, artifacts, blocks = merge()
 
             if cfg.verification_enabled:
                 node_by_id = {node.id: node for node in nodes}
@@ -537,7 +457,6 @@ async def run_planned(
                         "User request:\n" + request
                         + "\n\nTask contracts:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
                         + "\n\nCompleted evidence ledger:\n" + blocks
-                        + ("\n\nVerified literature:\n" + evidence_json if verified else "")
                     )
                     review_result = await run_subagent(verifier_input, verifier_llm, system_prompt=verifier_prompt)
                     try:
@@ -554,8 +473,7 @@ async def run_planned(
                         break
                     if not cfg.semantic_repair_enabled or round_index >= cfg.max_verification_rounds:
                         break
-                    repairable = [node_by_id[node_id] for node_id in review["affected_nodes"]
-                                  if node_by_id[node_id].agent not in {ha.DASHBOARD, ha.EVIDENCE}]
+                    repairable = [node_by_id[node_id] for node_id in review["affected_nodes"]]
                     if not repairable:
                         break
                     for node in repairable:
@@ -576,7 +494,7 @@ async def run_planned(
                         return await run_node(node, [state.nodes[parent] for parent in node.depends_on])
 
                     await run_dag(subset, repair_node, cfg.max_parallel)
-                    done, verified, artifacts, blocks, evidence_json = merge()
+                    done, artifacts, blocks = merge()
 
             # 4. Decision: a fresh writer session receives only validated inputs.
             #    It never inherits the planner's "reply with a plan" system contract.
@@ -606,8 +524,6 @@ async def run_planned(
                 "User request:\n" + request
                 + "\n\nValidated plan:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
                 + "\n\nWhat each task concluded:\n\n" + blocks
-                + (f"\n\nLiterature evidence (verified; keep each [id] citation when you use it):\n{evidence_json}"
-                   if verified else "")
                 + (f"\n\nArtifacts: {', '.join(artifacts)}" if artifacts else "")
                 + ("\n\nIndependent verification record:\n"
                    + json.dumps(state.verifications[-1], ensure_ascii=False)
@@ -617,7 +533,7 @@ async def run_planned(
             # supplied reference blocks (profile, blood panel, cohort percentiles). Only a parsed wearable input
             # counts: its raw daily lines were replaced, so no raw value gets through.
             reference = task if state.input.data is not None else ""
-            allowed_text = "\n".join((blocks, *(t for ts in tool_texts.values() for t in ts), evidence_json,
+            allowed_text = "\n".join((blocks, *(t for ts in tool_texts.values() for t in ts),
                                       json.dumps(options), reference))
             reviews = (1,) if not cfg.output_policy else (1, 2)
             for review in reviews:

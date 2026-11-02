@@ -5,7 +5,7 @@
     ├─ plan:     the tasks that ran (id, agent, depends_on, question) + every plan attempt
     ├─ nodes:    {id: one agent run: agent, question, status, attempts, conclusion,
     │            missing, tools called, artifacts, problems, timing}
-    ├─ answer, choice, withheld (an answer the output judge held back), dashboard
+    ├─ answer, choice, withheld (an answer the output judge held back)
     ├─ judges:   output reviews (scores, problems), warnings (judge doubts on a released answer)
     ├─ failure
     └─ budget:   LLM calls, cost, deadline
@@ -91,8 +91,6 @@ class NodeState:
     trace: list[dict[str, Any]] = field(default_factory=list)  # tool calls, results and replies (agents.trace_of)
     artifacts: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)   # why it failed
-    dashboard: dict[str, Any] | None = None             # dashboard_agent nodes only
-    evidence: dict[str, Any] | None = None              # evidence_agent nodes only
     started_at: float | None = None
     finished_at: float | None = None
 
@@ -173,7 +171,6 @@ class RunState:
     assumptions: str = "none"
     choice: str | None = None      # option letter A-J, for multiple-choice inputs
     withheld: str = ""             # the decision's answer when the output judge held it back
-    dashboard: dict[str, Any] | None = None
     judges: list[dict[str, Any]] = field(default_factory=list)   # output reviews: scores, problems
     verifications: list[dict[str, Any]] = field(default_factory=list)  # fresh-context evidence reviews
     warnings: list[str] = field(default_factory=list)            # judge doubts on the released answer

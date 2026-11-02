@@ -1,5 +1,5 @@
 """Planned pipeline (medium / hard): planner-built DAG with an agent picked per task, plan
-validation, DAG scheduling, number grounding, node reply checks, dashboard
+validation, DAG scheduling, number grounding, node reply checks
 nodes, and full runs with scripted LLMs and a fake Jev."""
 
 from __future__ import annotations
@@ -45,12 +45,11 @@ def reasoned_task(id, agent, deps=(), must=("a checkable finding",)):
     return value
 
 
-# The planner chose two specialists, one code_agent worker and a dashboard.
+# The planner chose two specialists and one code_agent worker.
 PLAN = {"tasks": [
     task("steps", "activity_agent", must=["mean daily steps"]),
     task("heart", "cardio_agent", must=["mean resting heart rate (bpm)"]),
     task("link", "code_agent", ["steps", "heart"], ["relation between steps and resting heart rate"]),
-    task("board", "dashboard_agent", ["steps", "heart"], ["dashboard of steps and heart"]),
 ]}
 ONE = {"tasks": [task("heart", "cardio_agent", must=["mean resting heart rate (bpm)"])]}
 
@@ -58,10 +57,6 @@ ONE = {"tasks": [task("heart", "cardio_agent", must=["mean resting heart rate (b
 def node_reply(value: float, unit: str = "bpm", status: str = "complete", missing=()) -> str:
     report = "" if status == "unavailable" else f"Measured value over October 2026: {value} {unit}.\n"
     return report + "".join(f"Missing: {m}\n" for m in missing)
-
-
-def dashboard_reply(*refs: str) -> str:
-    return json.dumps({"components": [{"type": "insight_card", "title": "Metric", "data_refs": [r]} for r in refs]})
 
 
 def text(t: str) -> LlmResponse:
@@ -73,7 +68,7 @@ def text(t: str) -> LlmResponse:
 def test_parse_plan_reads_agent_and_defaults_to_code_agent():
     nodes = parse_plan("Here:\n```json\n" + json.dumps(PLAN) + "\n```", ha.AGENTS)
     assert [(n.id, n.agent) for n in nodes] == [
-        ("steps", "activity_agent"), ("heart", "cardio_agent"), ("link", "code_agent"), ("board", "dashboard_agent")]
+        ("steps", "activity_agent"), ("heart", "cardio_agent"), ("link", "code_agent")]
     no_agent = {"tasks": [{k: v for k, v in task("x", "code_agent").items() if k != "agent"}]}
     assert parse_plan(json.dumps(no_agent), ha.AGENTS)[0].agent == "code_agent"
 
@@ -96,16 +91,6 @@ def test_parse_plan_collects_every_problem_including_unknown_agent():
     assert "must_report" in joined and "ghost" in joined and "nutrition_agent" in joined
     with pytest.raises(PlanError, match="cycle"):
         parse_plan(json.dumps({"tasks": bad["tasks"][:2]}), ha.AGENTS)
-
-
-def test_agent_problems_dashboard_rules():
-    nodes = lambda *t: parse_plan(json.dumps({"tasks": list(t)}), ha.AGENTS)
-    assert agent_problems(nodes(task("a", "code_agent"), task("d", "dashboard_agent", ["a"]))) == []
-    assert "must depend" in agent_problems(nodes(task("d", "dashboard_agent")))[0]
-    assert any("at most one" in p for p in agent_problems(nodes(
-        task("a", "code_agent"), task("d1", "dashboard_agent", ["a"]), task("d2", "dashboard_agent", ["a"]))))
-    assert any("produces no findings" in p for p in agent_problems(nodes(
-        task("a", "code_agent"), task("d", "dashboard_agent", ["a"]), task("b", "code_agent", ["d"]))))
 
 
 def test_agent_problems_rejects_delegating_answer_selection_to_workers():
@@ -199,8 +184,6 @@ def role_of(system: str) -> str:
         return "writer"
     if "You are the planner" in system:
         return "planner"
-    if "You are dashboard_agent" in system:
-        return "dashboard"
     return "node"
 
 
@@ -263,11 +246,10 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     res, session, seen = await run({
         "planner": [json.dumps(PLAN)],
         "node": [node_reply(8420, "steps"), node_reply(61.4), node_reply(-0.32, "")],
-        "dashboard": [dashboard_reply("steps.report", "heart.report")],
         "writer": ["You averaged 8420 steps a day; resting HR averaged 61.4 bpm (correlation -0.32)."],
     }, tmp_path, monkeypatch)
     assert res.ok and res.failure is None
-    assert [n["agent"] for n in res.plan.nodes] == ["activity_agent", "cardio_agent", "code_agent", "dashboard_agent"]
+    assert [n["agent"] for n in res.plan.nodes] == ["activity_agent", "cardio_agent", "code_agent"]
     # Each node ran with the prompt of the agent the planner chose; its input is its task and contract.
     (steps_user, steps_sys), (_, heart_sys), (link_user, link_sys) = calls(seen, "node")
     # Every role of the run opens with the run's effort level, then its own prompt.
@@ -276,20 +258,16 @@ async def test_happy_path_planner_picks_agents(tmp_path, monkeypatch):
     assert heart_sys.startswith(hard + "\n\nYou are cardio_agent")
     assert link_sys.startswith(hard + "\n\n" + hp.ROLE) and "8420" in link_user   # code_agent sees parents
     assert json.loads(steps_user)[0]["text"].startswith("TASK: Do steps.\nMUST REPORT:\n- mean daily steps")
-    assert all(sys.startswith(hard) for role in ("planner", "dashboard", "writer") for _, sys in calls(seen, role))
+    assert all(sys.startswith(hard) for role in ("planner", "writer") for _, sys in calls(seen, role))
     # The decision has a fresh role/session and receives only validated inputs, never the planner's system contract.
     assert calls(seen, "writer")[0][1] != calls(seen, "planner")[0][1]
     assert "Reply with the plan only" not in calls(seen, "writer")[0][1]
     assert "Analyse my health this month" in calls(seen, "writer")[0][0]
     # The planner was shown the catalog.
-    assert "cardio_agent:" in calls(seen, "planner")[0][1] and "dashboard_agent:" not in calls(seen, "planner")[0][1]
-    # The dashboard saw fact references but no values, and its spec was validated.
-    board_user = calls(seen, "dashboard")[0][0]
-    assert "steps.report" in board_user and "8420" not in board_user and "61.4" not in board_user
-    assert [c["data_refs"] for c in res.dashboard["components"]] == [["steps.report"], ["heart.report"]]
+    assert "cardio_agent:" in calls(seen, "planner")[0][1]
     assert "61.4 bpm" in res.nodes["heart"].conclusion
-    assert stages(session) == ["plan/created"] + ["node/attempt"] * 4 + ["merge", "output/checked", "done"]
-    assert res.budget.llm_calls == 6
+    assert stages(session) == ["plan/created"] + ["node/attempt"] * 3 + ["merge", "output/checked", "done"]
+    assert res.budget.llm_calls == 5
 
 
 async def test_reasoning_flag_requires_a_rationale_and_success_check_then_forwards_them(tmp_path, monkeypatch):
@@ -369,19 +347,6 @@ async def test_repair_reruns_tasks_that_depend_on_the_repaired_task(tmp_path, mo
     assert "62.0" in node_calls[3][0]                            # its dependant reruns on the repaired result
     repair = next(e for e in session.events if e.type == "pipeline/step" and e.stage == "verification/repair")
     assert repair.data["nodes"] == ["heart"] and repair.data["rerun"] == ["heart", "link"]
-
-
-async def test_invalid_dashboard_retried_then_dropped_without_failing_the_answer(tmp_path, monkeypatch):
-    plan = {"tasks": [ONE["tasks"][0], task("board", "dashboard_agent", ["heart"])]}
-    res, _, seen = await run({
-        "planner": [json.dumps(plan)],
-        "node": [node_reply(61.4)],
-        "dashboard": [dashboard_reply("heart.made_up"), "no json at all"],
-        "writer": ["Resting HR averaged 61.4 bpm."],
-    }, tmp_path, monkeypatch)
-    assert res.ok and res.dashboard is None
-    assert not res.nodes["board"].ok and res.nodes["board"].attempts == 2
-    assert "unknown data_ref" in calls(seen, "dashboard")[1][0]           # retry got the reason
 
 
 async def test_unknown_agent_triggers_replan(tmp_path, monkeypatch):
@@ -498,7 +463,6 @@ async def test_llm_budget_exhaustion_is_failure(tmp_path, monkeypatch):
     res, _, _ = await run({
         "planner": [json.dumps(PLAN)],
         "node": [node_reply(61.4)] * 6,
-        "dashboard": [dashboard_reply("steps.report")] * 2,
         "writer": ["x"],
     }, tmp_path, monkeypatch, config=RunConfig(max_llm_calls=3, max_parallel=1))
     assert not res.ok and res.budget.llm_calls == 3
@@ -625,7 +589,6 @@ async def test_state_records_plan_nodes_judges_and_budget(tmp_path, monkeypatch)
     res, _, _ = await run({
         "planner": [json.dumps(PLAN)],
         "node": [node_reply(8420, "steps"), node_reply(61.4), node_reply(-0.32, "")],
-        "dashboard": [dashboard_reply("steps.report", "heart.report")],
         "writer": ["You averaged 8420 steps a day; resting HR averaged 61.4 bpm (correlation -0.32)."],
     }, tmp_path, monkeypatch)
     assert res.ok
@@ -634,20 +597,18 @@ async def test_state_records_plan_nodes_judges_and_budget(tmp_path, monkeypatch)
                                  "question": "Do link."}
     assert [h["attempt"] for h in res.plan.history] == [1]
     # nodes: what each was asked, what it concluded, status, attempts and timing
-    assert {n.id: n.status for n in res.nodes.values()} == {"steps": "done", "heart": "done", "link": "done", "board": "done"}
+    assert {n.id: n.status for n in res.nodes.values()} == {"steps": "done", "heart": "done", "link": "done"}
     assert all(n.attempts == 1 and n.seconds is not None and n.seconds >= 0 for n in res.nodes.values())
     assert res.nodes["heart"].question == "Do heart." and "61.4 bpm" in res.nodes["heart"].conclusion
-    assert res.nodes["board"].dashboard == res.dashboard
     # output reviews, no warnings, budget
     assert len(res.judges) == 1 and res.judges[0]["problems"] == [] and res.warnings == []
-    assert res.budget.llm_calls == 6 and res.budget.cost == 0  # no external output judge
+    assert res.budget.llm_calls == 5 and res.budget.cost == 0  # no external output judge
 
 
 async def test_state_marks_unfinished_nodes_failed_when_the_run_fails(tmp_path, monkeypatch):
     res, _, _ = await run({
         "planner": [json.dumps(PLAN)],
         "node": [node_reply(61.4)] * 6,
-        "dashboard": [dashboard_reply("steps.report")] * 2,
         "writer": ["x"],
     }, tmp_path, monkeypatch, config=RunConfig(max_llm_calls=2, max_parallel=1))
     assert not res.ok and "budget" in res.failure
@@ -688,26 +649,15 @@ DEPENDS ON: cardio levels, metabolic
 INSTRUCTIONS: Relate the two.
 MUST REPORT:
 1. how fitness relates to the metabolic phenotype
-
-TASK: lit
-AGENT: evidence_agent
-DEPENDS ON: none
-INSTRUCTIONS: Search the literature.
-SIGNALS: resting heart rate; cardiorespiratory fitness
-OUTCOME: type 2 diabetes
-MUST REPORT:
-- verified evidence summary
 """
     nodes = parse_plan(text, ha.AGENTS)
-    assert [n.id for n in nodes] == ["cardio_levels", "metabolic", "link", "lit"]
-    cardio, metabolic, link, lit = nodes
+    assert [n.id for n in nodes] == ["cardio_levels", "metabolic", "link"]
+    cardio, metabolic, link = nodes
     assert cardio.depends_on == () and metabolic.depends_on == () and link.depends_on == ("cardio_levels", "metabolic")
     assert cardio.title == 'Resting heart rate and "VO2max"'                       # quotes need no escaping
     assert cardio.instructions.endswith("compare it with the user's own history.")  # continued line joined
     assert cardio.must_report == ("mean resting heart rate (bpm)", "VO2max level, as a label")
     assert metabolic.must_report == ("metabolic phenotype",) and link.must_report == ("how fitness relates to the metabolic phenotype",)
-    assert lit.evidence_query == {"signals": ["resting heart rate", "cardiorespiratory fitness"],
-                                  "outcome": "type 2 diabetes", "population": "adults"}
     with pytest.raises(PlanError, match="instructions are empty"):
         parse_plan("TASK: a\nAGENT: cardio_agent\nMUST REPORT:\n- x", ha.AGENTS)
     with pytest.raises(PlanError, match="unknown tasks"):

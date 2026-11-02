@@ -1,4 +1,4 @@
-"""Selectable health agents: catalog, findings validation, dashboard validation.
+"""Selectable health agents: catalog and findings validation.
 (The planner that picks them is tested in tests/orchestration/test_planned.py.)"""
 
 import json
@@ -23,8 +23,7 @@ def reply(findings: list, missing: list, **extra) -> str:
 def test_catalog_lists_every_planned_agent_and_prompts_exist():
     text = ha.catalog_text()
     for name in ha.AGENTS:   # the planner plans answers, not reports; the general agent is never planned
-        assert (f"- {name}:" in text) == (name not in (ha.DASHBOARD, ha.GENERAL))
-    assert "evidence_agent" not in ha.catalog_text(literature_search=False)
+        assert (f"- {name}:" in text) == (name != ha.GENERAL)
     assert "Tools:" not in text and "Metrics:" not in text           # capability prose only
     assert "rhr" not in text and "steps" not in text                 # no metric identifiers bias routing
     for name, spec in ha.AGENTS.items():
@@ -96,31 +95,6 @@ def test_tool_facts_come_from_the_tool_results_not_the_model():
     assert len(facts) == 1 and facts[0]["id"] == "t1" and facts[0]["statement"].startswith("cohort_position")
     assert facts[0]["value"] == 68.65 and facts[0]["unit"] == "bpm" and "highest third" in text
     assert "metric not found" not in text                                 # failed calls are no source
-
-
-def test_fact_catalog_hides_values():
-    facts = {"steps.f1": fact("f1", 8000, "steps"),
-             "steps.daily": {"id": "daily", "statement": "Daily steps", "unit": "steps", "scope": "Oct",
-                             "series": [{"x": "d1", "y": 8123}]}}
-    catalog = ha.fact_catalog(facts)
-    assert catalog["steps.f1"]["kind"] == "scalar" and catalog["steps.daily"]["kind"] == "series"
-    assert "8123" not in json.dumps(catalog)
-
-
-def test_dashboard_rejects_unknown_refs_numeric_titles_and_wrong_shapes():
-    facts = {"activity.steps": fact("steps", 8000, "steps")}
-    with pytest.raises(ValueError, match="unknown data_ref"):
-        ha.validate_dashboard_spec({"components": [
-            {"type": "kpi_tile", "title": "Steps", "data_refs": ["activity.fake"]}]}, facts, {})
-    with pytest.raises(ValueError, match="numeric"):
-        ha.validate_dashboard_spec({"components": [
-            {"type": "kpi_tile", "title": "8,000 steps", "data_refs": ["activity.steps"]}]}, facts, {})
-    with pytest.raises(ValueError, match="series"):
-        ha.validate_dashboard_spec({"components": [
-            {"type": "trend_line", "title": "Steps", "data_refs": ["activity.steps"]}]}, facts, {})
-    spec = ha.validate_dashboard_spec({"components": [
-        {"type": "kpi_tile", "title": "VO2max", "data_refs": ["activity.steps"]}]}, facts, {})
-    assert spec["components"][0]["title"] == "VO2max"
 
 
 def test_analysis_workers_can_compute_and_segment_without_calibrated_tools():

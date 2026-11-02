@@ -68,12 +68,6 @@ SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",
     (*_A, "run_python", "make_chart"), ALL_METRICS))
-SUBAGENTS.register("evidence_agent", AgentSpec(
-    "Finds and verifies trustworthy literature or guideline evidence needed for a health claim.",
-    (), ALL_METRICS, requires_literature=True))
-SUBAGENTS.register("dashboard_agent", AgentSpec(
-    "Turns completed findings into a dashboard specification without reading or recomputing the source data.",
-    (), ALL_METRICS, prompt_file=True, planner_visible=False))
 SUBAGENTS.register("general_agent", AgentSpec(
     "Handles a small, direct wearable-data question with a focused measurement.",
     (*_A, *_B, *SEGMENTS, *RAW_RELATIONSHIP_TOOLS, *COMPUTE), ALL_METRICS,
@@ -83,8 +77,6 @@ SUBAGENTS.register("general_agent", AgentSpec(
 # the canonical API.
 AGENTS = SUBAGENTS.mapping
 SPECIALISTS = ("activity_agent", "sleep_agent", "cardio_agent")   # share the analysis tools (SPECIALIST_METHOD)
-DASHBOARD = "dashboard_agent"
-EVIDENCE = "evidence_agent"
 GENERAL = "general_agent"
 WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker evidence
 
@@ -98,10 +90,6 @@ WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, ma
 # Compatibility for callers that display the old setting.
 LEVEL_STEPS: dict[str, int] = {level: budget.max_steps or 1 for level, budget in LEVEL_LOOP_BUDGETS.items()}
 
-COMPONENTS = frozenset({
-    "kpi_tile", "status_badge", "trend_line", "bar_chart", "stacked_bar",
-    "timeline", "insight_card", "data_gap_notice",
-})
 _NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*")
 
 _PROMPTS = Path(__file__).parent.parent / "prompts" / "specialists"
@@ -148,9 +136,7 @@ async def run_agent(name: str, level: str | None, message: str, llm: LlmCallable
 
 
 def planner_catalog(literature_search: bool = True) -> dict[str, str]:
-    """The agents the planner is told about: name -> role. dashboard_agent stays supported but
-    unadvertised (plans answer the request, not build a report); general_agent is never planned;
-    without internet access (literature_search=False) evidence_agent is left out too."""
+    """The agents the planner is told about: name -> role; general_agent is never planned."""
     return {
         item["name"]: item["role"]
         for item in SUBAGENTS.render_structured(
@@ -160,7 +146,7 @@ def planner_catalog(literature_search: bool = True) -> dict[str, str]:
 
 
 def plannable(literature_search: bool = True) -> list[str]:
-    """Agents a plan may use: every agent with a role (dashboard included), evidence only online."""
+    """Agents a plan may use: every agent with a role."""
     return list(SUBAGENTS.list(view="plan", literature_search=literature_search))
 
 
@@ -305,54 +291,3 @@ def tool_facts(events: list[Any], clip: int = 600) -> tuple[list[dict[str, Any]]
     return facts, "\n".join(texts)
 
 
-def fact_catalog(facts: dict[str, dict[str, Any]]) -> dict[str, dict[str, str]]:
-    """What the dashboard agent may see of each fact: labels and shape, never values."""
-    return {
-        ref: {"statement": f["statement"], "unit": f["unit"], "scope": f["scope"],
-              "kind": "series" if "series" in f else "intervals" if "intervals" in f
-              else "scalar" if "value" in f else "label"}
-        for ref, f in facts.items()
-    }
-
-
-def validate_dashboard_spec(
-    raw: Any,
-    facts: dict[str, dict[str, Any]],
-    gaps: dict[str, list[str]],
-) -> dict[str, Any]:
-    """Allow only known components and references to verified data or gaps."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("components"), list):
-        raise ValueError("dashboard must contain a components list")
-    components = raw["components"]
-    if not 1 <= len(components) <= 16:
-        raise ValueError("dashboard must contain 1-16 components")
-    clean: list[dict[str, Any]] = []
-    for item in components:
-        if not isinstance(item, dict) or item.get("type") not in COMPONENTS:
-            raise ValueError("unknown dashboard component")
-        kind = item["type"]
-        title = _text(item.get("title"), "dashboard title")
-        if len(title) > 80 or _NUMBER.search(title):
-            raise ValueError("dashboard title is too long or contains numeric text")
-        data_refs, gap_refs = item.get("data_refs", []), item.get("gap_refs", [])
-        if not isinstance(data_refs, list) or not isinstance(gap_refs, list):
-            raise ValueError("dashboard refs must be lists")
-        if any(not isinstance(ref, str) or ref not in facts for ref in data_refs):
-            raise ValueError("unknown data_ref")
-        if any(not isinstance(ref, str) or ref not in gaps for ref in gap_refs):
-            raise ValueError("unknown gap_ref")
-        if kind == "data_gap_notice":
-            if not gap_refs or data_refs:
-                raise ValueError("data_gap_notice requires only gap_refs")
-        elif not data_refs or gap_refs:
-            raise ValueError(f"{kind} requires only data_refs")
-        if kind in ("kpi_tile", "status_badge") and any("value" not in facts[ref] for ref in data_refs):
-            raise ValueError(f"{kind} requires scalar data_ref")
-        if kind in ("trend_line", "bar_chart", "stacked_bar") and any(
-            "series" not in facts[ref] for ref in data_refs
-        ):
-            raise ValueError(f"{kind} requires series data_ref")
-        if kind == "timeline" and any("intervals" not in facts[ref] for ref in data_refs):
-            raise ValueError("timeline requires interval data_ref")
-        clean.append({"type": kind, "title": title, "data_refs": data_refs, "gap_refs": gap_refs})
-    return {"components": clean}

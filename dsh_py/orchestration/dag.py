@@ -24,7 +24,6 @@ class TaskNode:
     depends_on: tuple[str, ...]
     must_report: tuple[str, ...]  # the task contract: what the node's findings must contain
     agent: str = "code_agent"     # which selectable subagent executes the task
-    evidence_query: dict[str, Any] | None = None   # evidence_agent tasks: {signals, outcome, population}
     question: str = ""            # the sub-question the task must answer
     conclude_as: str = ""         # the form its conclusion must take (e.g. "one label: low / middle / good")
     rationale: str = ""           # why this task is necessary (brief, not private chain-of-thought)
@@ -45,8 +44,7 @@ class PlanError(ValueError):
 _LABELS = {"task": "id", "agent": "agent", "title": "title", "depends on": "depends_on",
            "question": "question", "conclude as": "conclude_as",
            "why needed": "rationale", "purpose": "rationale", "success check": "success_check",
-           "instructions": "instructions", "must report": "must_report",
-           "signals": "signals", "outcome": "outcome", "population": "population"}
+           "instructions": "instructions", "must report": "must_report"}
 _LABEL = re.compile(r"^\s*[*#>-]*\s*\**(" + "|".join(_LABELS) + r")\**\s*:\s*(.*)$", re.I)
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*)$")
 
@@ -92,9 +90,6 @@ def _text_plan(text: str) -> list[dict[str, Any]] | None:
         deps = t.get("depends_on", "")
         none = re.match(r"\s*(none|no|-|n/a)?\s*(\(|$)", deps, re.I)   # "none", "none (no parent)", ""
         t["depends_on"] = [] if none else [_slug(d) for d in re.split(r"[,;]", deps) if _slug(d)]
-        if "signals" in t or "outcome" in t:
-            t["evidence_query"] = {"signals": [s.strip() for s in re.split(r"[;,]", t.pop("signals", "")) if s.strip()],
-                                   "outcome": t.pop("outcome", ""), "population": t.pop("population", "adults")}
     return tasks
 
 
@@ -148,7 +143,6 @@ def parse_plan(text: str, agents: Collection[str] | None = None, default_agent: 
             depends_on=tuple(str(d) for d in deps),
             must_report=tuple(must),
             agent=agent,
-            evidence_query=t["evidence_query"] if isinstance(t.get("evidence_query"), dict) else None,
             question=question,
             conclude_as=conclude_as,
             rationale=str(t.get("rationale") or "").strip(),
@@ -185,7 +179,6 @@ def plan_to_json(nodes: list[TaskNode]) -> list[dict[str, Any]]:
     return [
         {"id": n.id, "title": n.title, "agent": n.agent, "instructions": n.instructions,
          "depends_on": list(n.depends_on), "must_report": list(n.must_report),
-         **({"evidence_query": n.evidence_query} if n.evidence_query else {}),
          **({"question": n.question, "conclude_as": n.conclude_as} if n.question else {})}
         | ({"rationale": n.rationale} if n.rationale else {})
         | ({"purpose": n.purpose} if n.purpose else {})
