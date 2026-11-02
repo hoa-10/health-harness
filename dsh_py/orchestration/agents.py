@@ -27,7 +27,6 @@ from dsh_py.orchestration.subagent_registry import AgentSpec, SubagentRegistry
 from dsh_py.prompts import ANALYSIS, NODE, SAFETY
 from dsh_py.wearable import ALL_METRICS, DOMAINS, GROUPS
 
-_A, _B = (GROUPS[g] for g in "AB")
 RAW_RELATIONSHIP_TOOLS = GROUPS["G"]
 # Neutral computation every analysis worker may need: a custom calculation over the daily values, and where a
 # series' mean shifts (segments and means only, no label).
@@ -73,7 +72,7 @@ SUBAGENTS.register("clinical_agent", AgentSpec(
 SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",
-    (*_A, "run_python", "make_chart"), ALL_METRICS))
+    ("query_metric", "run_python", "make_chart"), ALL_METRICS))
 
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.
