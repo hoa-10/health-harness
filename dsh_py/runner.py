@@ -23,7 +23,8 @@ from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
 from dsh_py.orchestration.direct import run_direct
 from dsh_py.orchestration.dag import PlanError
-from dsh_py.orchestration.lead import fallback_plan, plan_assumptions, validate_lead_plan, write_lead_plan
+from dsh_py.orchestration.lead import (LeadUnavailable, fallback_plan, plan_assumptions, validate_lead_plan,
+                                       write_lead_plan)
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
@@ -196,11 +197,16 @@ async def run_task(
                 state.assumptions = plan_assumptions(plan_text)
                 nodes = validate_lead_plan(plan_text, cfg.max_tasks, cfg.literature_search, options)
                 break
+            except LeadUnavailable as error:
+                state.failure = str(error)
+                break
             except PlanError as error:
                 session.append("pipeline/step", {"stage": "plan/invalid", "data": {
                     "attempt": attempt, "problems": error.problems}})
                 feedback = ("\n\nYour previous plan was rejected: " + "; ".join(error.problems)
                             + "\nReply with a corrected plan in the same format.")
+        if nodes is None and state.failure:
+            return TaskResult(state=state, session=session)
         if nodes is None:
             nodes = fallback_plan(model_input)
             session.append("pipeline/step", {"stage": "plan/fallback", "data": {"tasks": len(nodes)}})

@@ -215,8 +215,8 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
     exhausted = next((detail for detail in failure_details if is_provider_exhaustion(detail)), None)
     if exhausted:
         raise InfraError(exhausted)
-    if s.failure and not await server_up(provider):
-        raise InfraError(s.failure)
+    if s.failure and (any(e in s.failure for e in TRANSPORT_ERRORS) or not await server_up(provider)):
+        raise InfraError(s.failure)   # a server-side failure says nothing about the harness: rerun later
     d = s.input.decision
     return {"tier": None,
             "router": "lead",
@@ -375,7 +375,7 @@ def save(path: Path, rec: dict) -> None:
 
 
 TRANSPORT_ERRORS = ("ConnectError", "ConnectTimeout", "getaddrinfo", "RemoteProtocolError", "ReadError",
-                    "stream ended", "HTTP 502", "HTTP 503", "HTTP 504")
+                    "stream ended", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "internal error", "idle timeout")
 
 
 def pending_jobs(sample: list[dict], modes: list[str], done: dict[tuple[str, str], dict],

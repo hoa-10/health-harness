@@ -188,8 +188,9 @@ def dropped_connection(exc: Exception) -> bool:
     if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, TimeoutError)):
         return True
     message = str(exc).lower()
-    return (any(token in message for token in ("stream ended", "connection reset", "rate limit"))
-            or re.search(r"http (429|502|503|504)\b", message) is not None)
+    return (any(token in message for token in ("stream ended", "connection reset", "rate limit",
+                                                  "internal error", "idle timeout"))
+            or re.search(r"http (429|500|502|503|504)\b", message) is not None)
 
 
 def retryable_reason(exc: Exception) -> str | None:

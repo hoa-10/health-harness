@@ -15,6 +15,10 @@ from dsh_py.orchestration.planned import agent_problems
 _ASSUMPTIONS = re.compile(r"(?im)^\s*ASSUMPTIONS:\s*(.*)$")
 
 
+class LeadUnavailable(RuntimeError):
+    """The model could not be reached while planning; the run ends with this failure instead of a plan."""
+
+
 def plan_assumptions(text: str) -> str:
     """The plan's one-line record of the choices the lead made; "none" when it gave none."""
     found = _ASSUMPTIONS.search(text)
@@ -53,6 +57,9 @@ async def write_lead_plan(request: str, llm: Any, literature_search: bool, feedb
     prompt = hp.LEAD.substitute(agents=ha.catalog_text(literature_search))
     result = await run_subagent(request + feedback, llm,
                                 system_prompt=ha.system_prompt(None, prompt, include_analysis=False))
+    if result.stop_reason == "error":
+        # the provider failed (after its own retries): not a bad plan, so no rewrite or fallback plan
+        raise LeadUnavailable(f"lead stopped: {result.output[:300]}")
     if result.stop_reason != "completed":
         raise PlanError([f"lead stopped: {result.stop_reason}: {result.output[:200]}"])
     return result.output
