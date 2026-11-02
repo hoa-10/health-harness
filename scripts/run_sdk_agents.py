@@ -76,7 +76,7 @@ ENDPOINT_TIMEOUT_SECONDS = 15
 MCP_STARTUP_TIMEOUT_SECONDS = 30
 MCP_TOOL_TIMEOUT_SECONDS = 30
 CODEX_INTERRUPT_TIMEOUT_SECONDS = 10
-CODEX_CONTEXT_WINDOW = 32768
+CODEX_CONTEXT_WINDOW = 32768                # SDK_CONTEXT_WINDOW overrides: the server's per-slot n_ctx
 CODEX_REMOTE_CONTEXT_WINDOW = 131072
 # Compact well before llama.cpp's hard window. This leaves room for the next
 # model response and prevents a long Qwen ReAct turn from making the following
@@ -141,13 +141,34 @@ def load_env(path: Path = ROOT / ".env") -> None:
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
+WRITE_RETRY_SECONDS = 1.0
+
+
+def _retry_write(write: Any, attempts: int = 5) -> None:
+    """A file briefly locked by another process (WinError 32, antivirus, an editor) must not end the run."""
+    for attempt in range(attempts):
+        try:
+            write()
+            return
+        except PermissionError:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(WRITE_RETRY_SECONDS * (attempt + 1))
+
+
 def log_progress(message: str) -> None:
     """Show runner progress and append the same timestamped line to a local log."""
     line = f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] {message}"
     print(line, flush=True)
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with LOG_FILE.open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
+
+    def write() -> None:
+        with LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    try:
+        _retry_write(write)
+    except PermissionError:
+        pass   # the console line was printed; a log that stays locked is not worth stopping for
 
 
 def _success(summary: str, data: Any) -> dict[str, Any]:
@@ -697,6 +718,37 @@ def endpoint_preflight(base_url: str, api_key: str, requested_model: str) -> str
     return requested_matches[0] if requested_matches else matches[0]
 
 
+ENDPOINT_WAIT_SECONDS = 3600     # SDK_ENDPOINT_WAIT_SECONDS overrides: how long to wait for a lost server
+ENDPOINT_POLL_SECONDS = 30
+
+
+def _endpoint_up(base_url: str, api_key: str) -> bool:
+    request = urllib.request.Request(f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=ENDPOINT_TIMEOUT_SECONDS) as response:
+            return response.status < 400
+    except Exception:
+        return False
+
+
+async def wait_for_endpoint(base_url: str, api_key: str, limit: float | None = None) -> bool:
+    """A dropped tunnel or a restarting server must not turn every following item into an error: wait until
+    the endpoint answers again (or the limit passes) before sending the next item."""
+    if limit is None:
+        limit = float(os.getenv("SDK_ENDPOINT_WAIT_SECONDS", "").strip() or ENDPOINT_WAIT_SECONDS)
+    if _endpoint_up(base_url, api_key):
+        return True
+    log_progress(f"  model endpoint {base_url} is unreachable; waiting up to {limit:g}s for it to come back ...")
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        await asyncio.sleep(ENDPOINT_POLL_SECONDS)
+        if _endpoint_up(base_url, api_key):
+            log_progress("  model endpoint is back; continuing")
+            return True
+    return False
+
+
 def _server_busy(base_url: str, api_key: str) -> bool | None:
     """True while llama-server is still generating for some request, None if it does not report slots."""
     root = base_url[:-3] if base_url.endswith("/v1") else base_url
@@ -805,9 +857,12 @@ def build_codex_config(base_url: str) -> dict[str, Any]:
     request is sent to llama.cpp.
     """
     remote = os.getenv("SDK_AGENT_BACKEND", "local").lower() == "iteracompute"
+    local_window = int(os.getenv("SDK_CONTEXT_WINDOW", "").strip() or CODEX_CONTEXT_WINDOW)
     return {
-        "model_context_window": CODEX_REMOTE_CONTEXT_WINDOW if remote else CODEX_CONTEXT_WINDOW,
-        "model_auto_compact_token_limit": 100000 if remote else CODEX_AUTO_COMPACT_TOKEN_LIMIT,
+        "model_context_window": CODEX_REMOTE_CONTEXT_WINDOW if remote else local_window,
+        # compact well before the hard window, leaving room for the next response
+        "model_auto_compact_token_limit": 100000 if remote else min(CODEX_AUTO_COMPACT_TOKEN_LIMIT,
+                                                                    int(local_window * 0.6)),
         "model_providers": {
             "local_qwen_benchmark": {
                 "name": "Local Qwen via llama.cpp",
@@ -934,9 +989,12 @@ def load_rows() -> list[dict[str, Any]]:
 
 def _append(record: dict[str, Any]) -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with OUTPUT_FILE.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-        handle.flush()
+
+    def write() -> None:
+        with OUTPUT_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            handle.flush()
+    _retry_write(write)
 
 
 def write_summary() -> None:
@@ -1042,6 +1100,11 @@ async def benchmark() -> None:
                 # Never submit behind a request abandoned by the previous
                 # timeout, including when retrying the same benchmark item.
                 if not remote:
+                    if not await wait_for_endpoint(base_url, api_key):
+                        log_progress("Model endpoint did not come back; stopping with completed results preserved. "
+                                     "Restart the server or tunnel and run again to resume.")
+                        write_summary()
+                        return
                     await wait_until_idle(base_url, api_key)
                 try:
                     if sdk == "codex_sdk":

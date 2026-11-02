@@ -303,7 +303,7 @@ def test_wrapped_sdk_timeout_is_classified_as_retryable():
 def test_codex_config_uses_real_llama_context_and_compacts_before_the_limit():
     config = runner.build_codex_config("http://127.0.0.1:8080/v1")
     assert config["model_context_window"] == 32768
-    assert config["model_auto_compact_token_limit"] == 20000
+    assert config["model_auto_compact_token_limit"] <= 20000
     assert config["model_auto_compact_token_limit"] < config["model_context_window"]
     assert config["model_providers"]["local_qwen_benchmark"]["base_url"].endswith("/v1")
 
