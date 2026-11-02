@@ -29,3 +29,9 @@ def test_old_router_setting_cannot_reenable_jev(monkeypatch):
     args = run_harness.eval_args()
     assert args[args.index("--results") + 1].endswith("harness_wearableqa_local_lead.jsonl")
     assert "--routing" not in args
+
+
+def test_a_limit_runs_only_the_first_questions_into_its_own_file(monkeypatch):
+    monkeypatch.setenv("HARNESS_LIMIT", "400")
+    args = run_harness.eval_args()
+    assert args[args.index("--limit") + 1] == "400" and args[args.index("--results") + 1].endswith("_lead_400.jsonl")

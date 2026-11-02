@@ -479,6 +479,7 @@ async def run_with_workers(items: list[T], worker_count: int,
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-category", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=0, help="run only the first N sampled questions (0 = all)")
     ap.add_argument("--modes", default="harness,direct")
     ap.add_argument("--results", default="results.jsonl", help="results file name inside eval/end2end")
     ap.add_argument("--run-name", help="name printed on every progress line (default: results file stem)")
@@ -506,6 +507,8 @@ async def main() -> None:
     report_path = results_path.with_name(results_path.stem + "_report.txt")
     modes = args.modes.split(",")
     sample = load_sample(args.per_category)
+    if args.limit:
+        sample = sample[:args.limit]   # the sample interleaves categories, so a prefix stays balanced
     if args.ids:
         wanted = set(args.ids.split(","))
         sample = [r for r in load_sample(10_000) if r["id"] in wanted]
