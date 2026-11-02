@@ -676,3 +676,12 @@ async def test_switching_keys_is_announced_without_the_key(monkeypatch, capsys):
     await ResilientLlmClient([provider]).for_role("easy")([], [], None)
     err = capsys.readouterr().err
     assert "key 1/2 spent" in err and "switching to key 2/2" in err and "secret" not in err
+
+
+@pytest.mark.parametrize("message", [
+    'HTTP 500: {"error":{"message":"IteraCompute encountered an internal error","type":"api_error"}}',
+    "provider error: IteraCompute stream reached its idle timeout",
+])
+def test_server_side_failures_are_retried(message):
+    from dsh_py.llm.providers import dropped_connection
+    assert dropped_connection(LlmRequestError(message))

@@ -268,3 +268,10 @@ def test_each_question_trace_is_written_next_to_the_results(tmp_path):
     data = json.loads(path.read_text(encoding="utf-8"))
     assert path.name == "q1.json" and data["choice"] == "A" and data["truth"] == "B"
     assert data["nodes"][0]["trace"][0]["call"] == "summarize" and data["pipeline"][0]["stage"] == "direct/started"
+
+
+def test_server_errors_are_rerun_not_scored():
+    sample = [{"id": "q1"}, {"id": "q2"}]
+    done = {("q1", "harness"): {"choice": None, "failure": "lead stopped: HTTP 500: internal error"},
+            ("q2", "harness"): {"choice": None, "failure": "worker stopped: stream reached its idle timeout"}}
+    assert [row["id"] for row, _ in pending_jobs(sample, ["harness"], done)] == ["q1", "q2"]

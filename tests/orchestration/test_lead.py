@@ -159,3 +159,18 @@ def test_bold_labels_and_long_task_ids_still_parse():
             "**QUESTION:** Explain the relationship.\n**PURPOSE:** It frames the answer.")
     first, second = validate_lead_plan(plan, 5, False)
     assert first.depends_on == () and second.depends_on == (first.id,) and len(first.id) <= 32
+
+
+@pytest.mark.asyncio
+async def test_a_server_failure_while_planning_is_not_mistaken_for_a_bad_plan(tmp_path, monkeypatch):
+    from dsh_py.llm.base import LlmRequestError
+    import dsh_py.llm.providers as providers
+    monkeypatch.setattr(providers, "TRANSIENT_RETRY_DELAY", 0)
+
+    async def complete(self, req):
+        raise LlmRequestError("HTTP 500: IteraCompute encountered an internal error")
+
+    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
+    result = await run_task("What happened?", provider=fake_provider(), workspace=tmp_path)
+    assert not any(e.type == "pipeline/step" and e.stage in ("plan/invalid", "plan/fallback") for e in result.session.events)
+    assert result.state.failure and "internal error" in result.state.failure
