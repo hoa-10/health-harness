@@ -1,4 +1,5 @@
-"""Lead routing is decided by the first executor response, not an external tier call."""
+"""The lead agent only thinks and plans: it has no tools, and every request becomes a DAG plan whose size
+fits the request (one task for a narrow one, parallel and dependent tasks for a broad one)."""
 
 from __future__ import annotations
 
@@ -8,80 +9,85 @@ from dsh_py import prompts as hp
 from dsh_py.engine.agent.loop import LlmResponse
 from dsh_py.llm import DeepSeekAdapter
 from dsh_py.orchestration import agents as ha
-from dsh_py.orchestration.lead import parse_lead_reply, validate_lead_plan
 from dsh_py.orchestration.dag import PlanError
+from dsh_py.orchestration.lead import fallback_plan, plan_assumptions, validate_lead_plan
 from dsh_py.orchestration.planned import RunConfig
 from dsh_py.runner import run_task
-from tests.fixtures import daily, fake_provider, make_input
+from dsh_py.wearable.tools import WEARABLE_TOOLS
+from tests.fixtures import fake_provider
 
 
 def _text(value: str) -> LlmResponse:
     return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": value}]})
 
 
-def test_lead_prompt_is_generic_and_injects_agent_catalog():
+ONE_TASK = ("ASSUMPTIONS: 'recently' = the last 28 days\n"
+            "TASK: movement\nAGENT: activity_agent\nDEPENDS ON: none\n"
+            "QUESTION: Measure the movement pattern over the last 28 days.\nPURPOSE: It is the whole answer.")
+
+
+def test_lead_prompt_is_one_mode_generic_and_explains_dag_execution():
     template = hp.LEAD.template
-    assert "MODE: SELF | PLAN" in template
-    assert "PURPOSE:" in template
-    assert "$agents" in template
-    assert not any(name in template for name in ha.AGENTS[ha.GENERAL].tools)
+    for needed in ("ASSUMPTIONS:", "TASK:", "DEPENDS ON:", "PURPOSE:", "$agents"):
+        assert needed in template
+    lowered = template.lower()
+    assert "self" not in lowered.split() and "mode:" not in lowered       # one mode only
+    assert "same time" in lowered and "wait" in lowered                    # parallel vs dependent tasks
+    assert "one task" in lowered                                           # plan size fits the request
+    assert not [tool for tool in WEARABLE_TOOLS if tool in template]       # tools describe themselves
     rendered = hp.LEAD.substitute(agents=ha.catalog_text(False))
     assert "$agents" not in rendered and "activity_agent" in rendered
 
 
-def test_lead_reply_parsing_defaults_to_self_when_mode_is_absent_or_invalid():
-    assert parse_lead_reply("MODE: PLAN - two areas\nASSUMPTIONS: none").mode == "PLAN"
-    assert parse_lead_reply("MODE: SELF - simple\nASSUMPTIONS: dates inclusive").assumptions == "dates inclusive"
-    for reply in ("I can answer.", "MODE: OTHER - unclear\nASSUMPTIONS: none"):
-        parsed = parse_lead_reply(reply)
-        assert parsed.mode == "SELF" and parsed.warning
+def test_assumptions_line_is_read_from_the_plan():
+    assert plan_assumptions(ONE_TASK) == "'recently' = the last 28 days"
+    assert plan_assumptions("TASK: x\nAGENT: activity_agent") == "none"
 
 
 @pytest.mark.asyncio
-async def test_default_lead_self_uses_one_call_without_jev_or_level_prompt(tmp_path, monkeypatch):
+async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path, monkeypatch):
     seen = []
 
-    async def no_jev(*args, **kwargs):
-        pytest.fail("default lead routing must not call Jev or Laya")
-
     async def complete(self, req):
-        seen.append(req)
-        return _text("MODE: SELF - a focused request\nASSUMPTIONS: none\nA concise answer.")
+        system = req.messages[0]["content"]
+        seen.append((system, req.tools))
+        if "lead agent" in system:
+            return _text(ONE_TASK)
+        if "activity_agent" in system:
+            return _text("CONCLUSION: Movement was steady.\nEVIDENCE: daily steps were consistent.")
+        return _text("Your movement was steady.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await run_task("What does the data show?", provider=fake_provider(), workspace=tmp_path)
-    assert result.state.mode == "SELF" and result.answer.endswith("A concise answer.")
-    assert result.state.plan.nodes == [] and result.state.budget.llm_calls == 1
-    assert len(seen) == 1
-    assert "MODE: SELF | PLAN" in seen[0].messages[0]["content"]
-    assert all(level not in seen[0].messages[0]["content"] for level in hp.LEVELS.values())
+    result = await run_task("How active have I been recently?", provider=fake_provider(), workspace=tmp_path,
+                            config=RunConfig(output_policy=False))
+    lead_calls = [tools for system, tools in seen if "lead agent" in system]
+    assert lead_calls and all(not tools for tools in lead_calls)          # the lead only thinks and plans
+    assert len(result.state.plan.nodes) == 1 and result.state.assumptions == "'recently' = the last 28 days"
+    assert result.state.answer == "Your movement was steady."
+    assert result.state.budget.llm_calls == 3                            # lead, worker, writer
 
 
 @pytest.mark.asyncio
-async def test_lead_plan_passes_two_validated_tasks_without_second_planner(tmp_path, monkeypatch):
-    seen = []
-    reply = ("MODE: PLAN - two independent areas\nASSUMPTIONS: none\n"
-             "TASK: movement\nAGENT: activity_agent\nDEPENDS ON: none\n"
-             "QUESTION: Measure the movement pattern.\nPURPOSE: Explain activity.\n"
-             "TASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\n"
-             "QUESTION: Measure the heart pattern.\nPURPOSE: Explain cardiovascular state.")
+async def test_parallel_and_dependent_tasks_reach_the_dag(tmp_path, monkeypatch):
+    reply = ("ASSUMPTIONS: none\n"
+             "TASK: sleep\nAGENT: sleep_agent\nDEPENDS ON: none\nQUESTION: Measure sleep.\nPURPOSE: One side.\n"
+             "TASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\nQUESTION: Measure heart.\nPURPOSE: Other side.\n"
+             "TASK: link\nAGENT: correlation_agent\nDEPENDS ON: sleep, heart\n"
+             "QUESTION: Relate sleep and heart.\nPURPOSE: Combine both.")
+    captured = {}
 
     async def complete(self, req):
-        seen.append(req)
         return _text(reply)
 
     async def planned(state, **kwargs):
-        assert kwargs["prepared_plan"] is not None
-        assert len(kwargs["prepared_plan"]) == 2
-        state.plan.nodes = [{"id": node.id} for node in kwargs["prepared_plan"]]
-        state.answer = "Combined findings."
+        captured["plan"] = kwargs["prepared_plan"]
+        state.answer = "Combined."
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr("dsh_py.runner.run_planned", planned)
-    result = await run_task("Compare my activity and heart pattern.", provider=fake_provider(), workspace=tmp_path)
-    assert result.state.mode == "PLAN" and result.state.answer == "Combined findings."
-    assert len(seen) == 1  # lead decided and planned in the same call
-    assert len(result.state.plan.nodes) == 2
+    await run_task("Does my sleep affect my heart?", provider=fake_provider(), workspace=tmp_path)
+    deps = {node.id: node.depends_on for node in captured["plan"]}
+    assert deps == {"sleep": (), "heart": (), "link": ("sleep", "heart")}
 
 
 @pytest.mark.parametrize("tail,problem", [
@@ -103,96 +109,33 @@ def test_lead_plan_enforces_configured_task_limit():
         validate_lead_plan(blocks, 5, False)
 
 
+def test_fallback_plan_is_still_a_plan():
+    nodes = fallback_plan("How active have I been?")
+    assert len(nodes) == 1 and nodes[0].agent == "code_agent" and "How active" in nodes[0].question
+
+
 @pytest.mark.asyncio
-async def test_plan_reply_never_executes_accidental_tool_call(tmp_path, monkeypatch):
-    reply = "MODE: PLAN - delegate\nASSUMPTIONS: none\nTASK: finding\nAGENT: activity_agent\nQUESTION: Measure movement.\nPURPOSE: Explain movement."
+async def test_invalid_plan_is_rewritten_once_then_a_one_task_fallback_plan_runs(tmp_path, monkeypatch):
+    calls = 0
+    invalid = "ASSUMPTIONS: none\nTASK: finding\nAGENT: activity_agent\nQUESTION: Find movement."
+    captured = {}
 
     async def complete(self, req):
-        return LlmResponse(message={"role": "assistant", "content": [
-            {"type": "text", "text": reply},
-            {"type": "tool-call", "id": "c1", "name": "get_window", "arguments": '{"metric":"steps"}'},
-        ]})
+        nonlocal calls
+        calls += 1
+        return _text(invalid)
 
     async def planned(state, **kwargs):
-        state.answer = "Combined answer."
+        captured["plan"] = kwargs["prepared_plan"]
+        state.answer = "Fallback answer."
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     monkeypatch.setattr("dsh_py.runner.run_planned", planned)
-    result = await run_task("Summarize my pattern", provider=fake_provider(), workspace=tmp_path)
-    assert result.state.mode == "PLAN"
-    assert not any(event.type == "tool/call" for event in result.session.events)
-
-
-@pytest.mark.asyncio
-async def test_plan_executes_worker_and_writer_without_planner(tmp_path, monkeypatch):
-    systems = []
-    reply = "MODE: PLAN - delegate\nASSUMPTIONS: none\nTASK: finding\nAGENT: activity_agent\nQUESTION: Measure movement.\nPURPOSE: Explain movement."
-
-    async def complete(self, req):
-        system = req.messages[0]["content"]
-        systems.append(system)
-        if "lead agent" in system:
-            return _text(reply)
-        if "activity_agent" in system:
-            return _text("CONCLUSION: The movement pattern is steady.\nEVIDENCE: Repeated readings are consistent.")
-        return _text("The movement pattern is steady.")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    result = await run_task("Summarize my movement", provider=fake_provider(), workspace=tmp_path,
-                            config=RunConfig(output_policy=False))
-    assert result.state.mode == "PLAN" and result.state.answer == "The movement pattern is steady."
-    assert result.state.budget.llm_calls == 3  # lead, worker, writer; no planner
-    assert not any("You are the planner" in system for system in systems)
-
-
-@pytest.mark.asyncio
-async def test_self_keeps_tool_call_in_the_same_react_turn(tmp_path, monkeypatch):
-    calls = 0
-
-    async def complete(self, req):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return LlmResponse(message={"role": "assistant", "content": [
-                {"type": "text", "text": "MODE: SELF - one measurement\nASSUMPTIONS: none"},
-                {"type": "tool-call", "id": "c1", "name": "get_window", "arguments": '{"metric":"steps"}'},
-            ]})
-        return _text("The recorded movement was measured.\nAnswer: A")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    task = make_input({"Steps": daily(35, lambda i: 3000 + i)})
-    result = await run_task(task, provider=fake_provider(), workspace=tmp_path)
-    assert result.state.mode == "SELF" and result.state.choice == "A"
-    assert calls == 2 and result.state.nodes["lead"].tools == ["get_window"]
-
-
-@pytest.mark.asyncio
-async def test_invalid_plan_replans_once_then_falls_back_to_self(tmp_path, monkeypatch):
-    calls = 0
-    invalid = "MODE: PLAN - delegate\nASSUMPTIONS: none\nTASK: finding\nAGENT: activity_agent\nQUESTION: Find movement."
-
-    async def complete(self, req):
-        nonlocal calls
-        calls += 1
-        return _text(invalid if calls < 3 else "MODE: SELF - no valid plan\nASSUMPTIONS: none\nA safe answer.")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await run_task("What happened?", provider=fake_provider(), workspace=tmp_path)
-    assert calls == 3 and result.state.mode == "SELF" and result.answer == "A safe answer."
+    assert calls == 2 and result.answer == "Fallback answer."
+    assert [node.agent for node in captured["plan"]] == ["code_agent"]
     assert len([e for e in result.session.events if e.type == "pipeline/step" and e.stage == "plan/invalid"]) == 2
-    assert any(e.type == "pipeline/step" and e.stage == "lead/mode" and e.data.get("mode") == "SELF"
-               for e in result.session.events)
-
-
-@pytest.mark.asyncio
-async def test_jev_environment_key_does_not_enable_legacy_router(tmp_path, monkeypatch):
-    async def complete(self, req):
-        return _text("MODE: SELF - direct\nASSUMPTIONS: none\nDone.")
-
-    monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "unused")
-    result = await run_task("Summarize this", provider=fake_provider(), workspace=tmp_path)
-    assert result.state.mode == "SELF" and result.answer == "Done."
+    assert any(e.type == "pipeline/step" and e.stage == "plan/fallback" for e in result.session.events)
 
 
 @pytest.mark.asyncio
