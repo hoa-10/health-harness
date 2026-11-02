@@ -493,3 +493,39 @@ def test_items_get_more_than_one_retry_for_transient_errors():
 def test_any_monthly_limit_rotates_the_sdk_key_but_a_per_minute_limit_does_not():
     assert runner.is_key_exhausted(RuntimeError("Your free model account monthly token limit is exceeded"))
     assert not runner.is_key_exhausted(RuntimeError("Your free model account token rate limit is exceeded; retry shortly"))
+
+
+def test_local_context_window_comes_from_the_environment(monkeypatch):
+    monkeypatch.delenv("SDK_AGENT_BACKEND", raising=False)
+    monkeypatch.setenv("SDK_CONTEXT_WINDOW", "20480")
+    config = runner.build_codex_config("http://127.0.0.1:8080/v1")
+    assert config["model_context_window"] == 20480
+    assert config["model_auto_compact_token_limit"] < 20480 * 0.7
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_server_is_waited_for_instead_of_failing_items(monkeypatch):
+    states = iter([False, False, True])
+    monkeypatch.setattr(runner, "_endpoint_up", lambda base_url, api_key: next(states))
+    monkeypatch.setattr(runner, "ENDPOINT_POLL_SECONDS", 0)
+    assert await runner.wait_for_endpoint("http://x/v1", "k", limit=5) is True
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_the_server_gives_up_after_the_limit(monkeypatch):
+    monkeypatch.setattr(runner, "_endpoint_up", lambda base_url, api_key: False)
+    monkeypatch.setattr(runner, "ENDPOINT_POLL_SECONDS", 0)
+    assert await runner.wait_for_endpoint("http://x/v1", "k", limit=0) is False
+
+
+def test_a_locked_file_write_is_retried(tmp_path, monkeypatch):
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError("[WinError 32] The process cannot access the file")
+
+    monkeypatch.setattr(runner, "WRITE_RETRY_SECONDS", 0)
+    runner._retry_write(flaky)
+    assert len(calls) == 3
