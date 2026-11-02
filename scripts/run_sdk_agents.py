@@ -1079,11 +1079,17 @@ async def benchmark() -> None:
         log_progress("  note: llama-server does not report /slots, so a timed-out request cannot be waited out")
     stop_for_quota = False
     for row in rows:
-        item = public_item(row)
-        toolbox = WearableToolbox.from_question(item["question"])
-        compacted = compact_question(item["question"])
-        prompt = build_prompt(item, compacted)
-        _write_context(item)
+        try:
+            item = public_item(row)
+            toolbox = WearableToolbox.from_question(item["question"])
+            compacted = compact_question(item["question"])
+            prompt = build_prompt(item, compacted)
+            _write_context(item)
+        except Exception as exc:  # noqa: BLE001 - one malformed item must not end the whole benchmark
+            position += len(SDKS)
+            log_progress(f"  {row.get('id')}: could not prepare the item, skipped "
+                         f"({type(exc).__name__}: {str(exc)[:160]})")
+            continue
         for sdk in SDKS:
             position += 1
             key = (item["id"], sdk)

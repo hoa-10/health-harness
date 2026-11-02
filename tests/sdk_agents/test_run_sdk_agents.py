@@ -529,3 +529,9 @@ def test_a_locked_file_write_is_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "WRITE_RETRY_SECONDS", 0)
     runner._retry_write(flaky)
     assert len(calls) == 3
+
+
+def test_preparing_each_item_is_guarded():
+    import inspect
+    source = inspect.getsource(runner.benchmark)
+    assert "could not prepare the item, skipped" in source
