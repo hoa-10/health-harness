@@ -149,3 +149,13 @@ def test_markdown_emphasis_around_an_agent_name_is_ignored():
             "QUESTION: Measure movement.\nPURPOSE: It answers the request.")
     nodes = validate_lead_plan(plan, 5, False)
     assert nodes[0].agent == "activity_agent"
+
+
+def test_bold_labels_and_long_task_ids_still_parse():
+    plan = ("**TASK: spearman_lead_lag_steps_active_burn_over_window**\n**AGENT:** correlation_agent\n"
+            "**DEPENDS ON:** none\n**QUESTION:** Relate steps and burn.\n**PURPOSE:** It answers the request.\n"
+            "**TASK: interpretation_of_the_spearman_lead_lag_result**\n**AGENT:** clinical_agent\n"
+            "**DEPENDS ON:** spearman_lead_lag_steps_active_burn_over_window\n"
+            "**QUESTION:** Explain the relationship.\n**PURPOSE:** It frames the answer.")
+    first, second = validate_lead_plan(plan, 5, False)
+    assert first.depends_on == () and second.depends_on == (first.id,) and len(first.id) <= 32
