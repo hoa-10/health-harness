@@ -355,3 +355,13 @@ def test_blood_derived_computes_indices_without_flags():
     assert "flag" not in json.dumps(res) and "resistant" not in json.dumps(res)
     b.blood.pop("ins")
     assert an.blood_derived(b)["not_computable"] == {"homa_ir": ["ins"]}
+
+
+def test_cohort_position_takes_several_metrics_in_one_call():
+    from dsh_py.wearable import create_wearable_tools
+    b = parse_wearable_input(make_input({"Steps": daily(28, lambda i: 8000.0), "RHR": daily(28, lambda i: 60.0)}))
+    b.cohort["steps"] = {"_min": 1000, "p10": 4000, "p25": 6000, "p50": 8000, "p75": 10000, "p90": 12000, "_max": 20000}
+    b.cohort["rhr"] = {"_min": 40, "p10": 49, "p25": 54, "p50": 60, "p75": 66, "p90": 71, "_max": 93}
+    tool = create_wearable_tools(b, ["cohort_position"], fs=None, shell=None, work_dir=None)[0]
+    res = json.loads(tool.execute(tool.parameters(metrics=["steps", "rhr"]), None))
+    assert [p["metric"] for p in res["positions"]] == ["steps", "rhr"] and all(p["percentile"] == 50 for p in res["positions"])

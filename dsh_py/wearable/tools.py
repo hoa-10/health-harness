@@ -89,7 +89,9 @@ class SummarizeArgs(MetricArg):
     scope: Literal["window", "history"] = "window"
 
 
-class PositionArgs(MetricArg):
+class PositionArgs(BaseModel):
+    metric: str | None = Field(default=None, description=_METRIC)
+    metrics: list[str] | None = Field(default=None, description="Several metrics at once, instead of `metric`.")
     stat: Literal["mean", "median"] = "mean"
 
 
@@ -191,6 +193,14 @@ def create_wearable_tools(
     def many(names_: list[str] | None) -> list[str]:
         return [metric(n) for n in names_] if names_ else [m for m in allowed if data().values.get(m)]
 
+    def positions(a: PositionArgs) -> dict:
+        names = ([a.metric] if a.metric else []) + list(a.metrics or [])
+        if not names:
+            raise ValueError("give `metric` or `metrics`")
+        found = [_numbers_only(an.cohort_position(data(), metric(n), a.stat), "percentile", ("tertile", "near_boundary"))
+                 for n in names]
+        return found[0] if len(found) == 1 else {"positions": found}
+
     def make_chart(a: ChartArgs) -> dict:
         if fs is None or work_dir is None:
             raise ValueError("charts are not available in this context")
@@ -238,10 +248,10 @@ def create_wearable_tools(
         "summarize": ("Mean, median, min, max, std and n of a metric over the window or the history. Use when one "
                       "overall level or distribution is enough.",
                       SummarizeArgs, lambda a: an.summarize(data(), metric(a.metric), a.scope)),
-        "cohort_position": ("Where the user sits in the population for one metric: the cohort percentile of the "
-                             "window mean/median. Use when the question asks how the user compares with the population.",
-                            PositionArgs, lambda a: _numbers_only(an.cohort_position(data(), metric(a.metric), a.stat),
-                                                                   "percentile", ("tertile", "near_boundary"))),
+        "cohort_position": ("Where the user sits in the population for one or several metrics: the cohort "
+                             "percentile of each window mean/median. Use when the question asks how the user compares "
+                             "with the population.",
+                            PositionArgs, lambda a: positions(a)),
         "baseline_compare": ("How the window compares with the user's own usual level: window and history medians, "
                               "robust z-score and % change. Use when comparing the current 28-day window with the "
                               "user's own history.",
