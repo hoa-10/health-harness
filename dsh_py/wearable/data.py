@@ -8,6 +8,7 @@ is history.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -237,6 +238,54 @@ def compact_input(text: str, b: WearableBundle, window: bool = True) -> str:
         return text
     start, end, _ = sections["SENSOR DATA"]
     return f"{text[:start]}=== SENSOR DATA ===\n{describe_data(b, window)}\n\n{text[end:]}"
+
+
+def bundle_to_json(b: WearableBundle) -> dict[str, Any]:
+    """The bundle's data as JSON: profile, daily rows (metric ids), blood panel, cohort; null when absent."""
+    days = sorted({d for series in b.values.values() for d in series})
+    return {
+        "profile": b.profile or None,
+        "daily": [{"date": d.isoformat(), **{m: s[d] for m, s in b.values.items() if d in s}} for d in days] or None,
+        "blood": b.blood or None,
+        "cohort": b.cohort or None,
+    }
+
+
+def bundle_from_json(data: dict[str, Any] | str, question_text: str = "") -> WearableBundle:
+    """A bundle from the JSON data (see bundle_to_json) and the question text (QUESTION / OPTIONS)."""
+    data = json.loads(data) if isinstance(data, str) else data
+    b = parse_wearable_input(question_text) or WearableBundle() if question_text else WearableBundle()
+    b.profile = dict(data.get("profile") or {})
+    for row in data.get("daily") or []:
+        day = date.fromisoformat(row["date"])
+        for m, v in row.items():
+            if m != "date" and v is not None:
+                b.values.setdefault(resolve_metric(m), {})[day] = float(v)
+    b.blood = {k: float(v) for k, v in (data.get("blood") or {}).items() if v is not None}
+    b.cohort = {resolve_metric(m): dict(refs) for m, refs in (data.get("cohort") or {}).items()}
+    return b
+
+
+def _fmt(v: Any) -> str:
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def render_input(question_text: str, b: WearableBundle, window: bool = True) -> str:
+    """The model's input for JSON data: the question text with the supplied context shown directly (profile,
+    blood panel, cohort reference) and the daily records described, not listed (read through the tools)."""
+    parts = []
+    if b.profile:
+        parts.append("=== USER PROFILE ===\n  " + ", ".join(
+            f"{k}: {_fmt(v)}" for k, v in b.profile.items()))
+    parts.append("=== SENSOR DATA ===\n" + describe_data(b, window))
+    if b.blood:
+        parts.append("=== BLOOD BIOMARKER PANEL ===\n " + ", ".join(f"{k}: {_fmt(v)}" for k, v in b.blood.items()))
+    if b.cohort:
+        parts.append("=== COHORT REFERENCE (population percentiles) ===\n" + "\n".join(
+            f"  {m}: " + ", ".join(f"{k}={_fmt(v)}" for k, v in refs.items()) for m, refs in b.cohort.items()))
+    context = "\n\n".join(parts) + "\n\n"
+    at = question_text.find("=== QUESTION")
+    return question_text[:at] + context + question_text[at:] if at >= 0 else context + question_text
 
 
 def mentioned_metrics(text: str) -> list[str]:

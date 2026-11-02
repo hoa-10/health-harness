@@ -45,6 +45,7 @@ from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
 from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input
+from dsh_py.wearable.data import bundle_from_json, render_input
 
 # Every tool the runner can build: the wearable groups A-F plus the generic file/shell
 # tools. An agent gets exactly the subset its registry contract declares.
@@ -92,10 +93,13 @@ async def run_task(
     now: datetime | None = None,
     data_window: bool = True,
     output_format: str = "",
+    data: dict | str | None = None,
 ) -> TaskResult:
     """`now` sets the agent's clock (default: the machine's), e.g. the `today` of a benchmark question.
     data_window=False describes the daily records without the 28-day analysis window (questions about any
-    period). `output_format` is added to the prompt of whatever writes the final answer (an output contract)."""
+    period). `output_format` is added to the prompt of whatever writes the final answer (an output contract).
+    `data`: the user's data as JSON (profile, daily, blood, cohort; see wearable.data.bundle_to_json), with
+    `task` holding only the request; without it the data is parsed out of the task text."""
 
     if not task.strip():
         raise ValueError("task is empty")
@@ -120,8 +124,12 @@ async def run_task(
         # workers run without hidden reasoning, which costs most of a thinking model's time.
         return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role), thinking=thinking)
 
-    bundle = parse_wearable_input(task)
-    model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
+    if data is not None:
+        bundle = bundle_from_json(data, task)
+        model_input = render_input(task, bundle, data_window)
+    else:
+        bundle = parse_wearable_input(task)
+        model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
 
     # The tool-free lead plans every request as a DAG sized to it.
     decision_data = {"tier": "lead", "model": "lead", "forced": False}

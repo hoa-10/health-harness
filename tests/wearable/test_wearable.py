@@ -365,3 +365,18 @@ def test_cohort_position_takes_several_metrics_in_one_call():
     tool = create_wearable_tools(b, ["cohort_position"], fs=None, shell=None, work_dir=None)[0]
     res = json.loads(tool.execute(tool.parameters(metrics=["steps", "rhr"]), None))
     assert [p["metric"] for p in res["positions"]] == ["steps", "rhr"] and all(p["percentile"] == 50 for p in res["positions"])
+
+
+async def test_json_data_gives_the_same_bundle_and_input_as_the_pasted_text(tmp_path, monkeypatch):
+    from dsh_py.wearable.data import bundle_from_json, bundle_to_json, compact_input, describe_data, render_input
+    text = make_input({"Steps": daily(40, lambda i: 6000.0 + i), "RHR": daily(40, lambda i: 60.0)})
+    pasted = parse_wearable_input(text)
+    start, end = text.index("=== USER PROFILE"), text.index("=== QUESTION")
+    question = text[:start] + text[end:]
+    data = json.dumps(bundle_to_json(pasted))
+    b = bundle_from_json(data, question)
+    assert (b.values, b.blood, b.cohort, b.question, b.options) == (pasted.values, pasted.blood, pasted.cohort,
+                                                                  pasted.question, pasted.options)
+    shown = render_input(question, b)
+    assert "Steps=" not in shown and "Data profile" in shown and shown.index("=== SENSOR DATA") < shown.index("=== QUESTION")
+    assert describe_data(b) in compact_input(text, pasted)

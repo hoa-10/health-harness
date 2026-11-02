@@ -29,7 +29,9 @@ import dsh_py.llm.providers as providers_module  # noqa: E402
 
 HERE = Path(__file__).parent
 WORK = HERE / "work"
-DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_test.parquet")))
+# id, data (JSON), question (with options), answer, labels; see scripts/split_wearableqa.py
+DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_split.parquet")))
+RAW = ROOT / "data" / "wearableqa_test.parquet"   # the original one-prompt rows, for the direct-LLM baseline
 # Qwen's guidance for thinking mode (T=0.6; greedy decoding makes the reasoning loop)
 DEFAULT_TEMPERATURE = "0.6"
 CONTEXT_TOKENS = int(os.environ.get("E2E_CONTEXT_TOKENS", "32768"))   # the server's context window
@@ -90,6 +92,19 @@ def load_sample(per_category: int) -> list[dict]:
     cats = sorted(by_cat)
     return [by_cat[c][i]
             for i in range(per_category) for c in cats if i < len(by_cat[c])]
+
+
+_RAW_PROMPTS: dict[str, str] = {}
+
+
+def raw_prompt(row: dict) -> str:
+    """The original single-prompt text of a row (data inside the prompt), for the direct-LLM baseline."""
+    if "data" not in row:
+        return row["question"]
+    if not _RAW_PROMPTS:
+        import pyarrow.parquet as pq
+        _RAW_PROMPTS.update((r["id"], r["question"]) for r in pq.read_table(RAW, columns=["id", "question"]).to_pylist())
+    return _RAW_PROMPTS[row["id"]]
 
 
 # ---------------------------------------------------------------- the two modes
@@ -201,7 +216,7 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
     t = time.time()
     # The lead plans every request; saved router results are historical data only.
     config = ablation_config(protocol, max_parallel=inner_parallel)
-    res = await run_task(row["question"], provider=provider, workspace=str(workspace),
+    res = await run_task(row["question"], data=row.get("data"), provider=provider, workspace=str(workspace),
                          config=config)
     s = res.state
     if traces_dir is not None:
@@ -280,7 +295,7 @@ async def fit_prompt(question: str, provider) -> tuple[str, int, int]:
 async def run_direct(row: dict, provider) -> dict:
     t = time.time()
     try:
-        prompt, kept, total = await fit_prompt(row["question"], provider)
+        prompt, kept, total = await fit_prompt(raw_prompt(row), provider)
         adapter = DeepSeekAdapter(api_key=provider.api_key, base_url=provider.base_url, timeout=provider.timeout,
                                    extra_body=provider.extra_body)
         resp = await adapter.complete(LlmRequest(model=provider.models["medium"], temperature=0, max_tokens=OUTPUT_TOKENS,
