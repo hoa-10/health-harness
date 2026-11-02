@@ -72,7 +72,7 @@ SUBAGENTS.register("clinical_agent", AgentSpec(
 SUBAGENTS.register("code_agent", AgentSpec(
     "Performs bounded custom calculations or visualizations when the standard analysis workers cannot express "
     "the required computation.",
-    ("query_metric", "run_python", "make_chart"), ALL_METRICS))
+    ("run_python",), ALL_METRICS))
 
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.

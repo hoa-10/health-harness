@@ -484,9 +484,9 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
         node = "steps" if "You are activity_agent" in system else "link"
         tools_seen[node] = {t["name"] for t in req.tools or []}
         if last["role"] == "user":
-            # activity_agent reaches outside its domain; code_agent draws a chart
+            # activity_agent reaches outside its domain; code_agent writes a file with Python
             return call("cohort_position", {"metric": "rhr"}) if node == "steps" else \
-                call("make_chart", {"metrics": ["steps"], "name": "steps"})
+                call("run_python", {"code": "open('out.txt', 'w').write('ok')"})
         tool_results[node] = json.dumps(last["content"])
         return text(node_reply(8420, "steps"))
 
@@ -497,9 +497,9 @@ async def test_runner_gives_each_node_its_agents_tools_metrics_and_sandbox(tmp_p
     assert tools_seen["steps"] == set(ha.AGENTS["activity_agent"].tools)         # its own tool set
     assert tools_seen["link"] == set(ha.AGENTS["code_agent"].tools)
     assert result.state.nodes["steps"].tools == ["cohort_position"]                   # the state records the calls
-    assert result.state.nodes["link"].tools == ["make_chart"]
+    assert result.state.nodes["link"].tools == ["run_python"]
     assert "outside this agent's permitted metrics" in tool_results["steps"]     # domain = permission
-    assert (tmp_path / "work" / "link" / "steps.svg").is_file()                  # wrote inside its own sandbox
+    assert (tmp_path / "work" / "link" / "out.txt").is_file()                  # wrote inside its own sandbox
     assert "Steps=" not in planner_input[0] and "Daily records from" in planner_input[0]   # raw lines stay behind tools
 
 
