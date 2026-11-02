@@ -142,3 +142,10 @@ async def test_invalid_plan_is_rewritten_once_then_a_one_task_fallback_plan_runs
 async def test_legacy_jev_routing_is_not_available(tmp_path):
     with pytest.raises(ValueError, match="Jev routing has been removed"):
         await run_task("Summarize this", provider=fake_provider(), routing="jev", workspace=tmp_path)
+
+
+def test_markdown_emphasis_around_an_agent_name_is_ignored():
+    plan = ("TASK: quant_activity\n**AGENT:** ** activity_agent**\nDEPENDS ON: none\n"
+            "QUESTION: Measure movement.\nPURPOSE: It answers the request.")
+    nodes = validate_lead_plan(plan, 5, False)
+    assert nodes[0].agent == "activity_agent"
