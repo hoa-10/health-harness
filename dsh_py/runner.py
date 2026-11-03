@@ -122,6 +122,8 @@ async def run_task(
     def role_llm(role: str, thinking: bool = False):
         # Only the planner and the final writer think: they make the decisions; tool-calling steps and
         # workers run without hidden reasoning, which costs most of a thinking model's time.
+        # HARNESS_THINKING=off turns it off for them too (every call answers directly).
+        thinking = thinking and os.environ.get("HARNESS_THINKING", "on") != "off"
         return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role), thinking=thinking)
 
     if data is not None:
