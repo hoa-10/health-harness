@@ -4,7 +4,7 @@
       -> scheduler: each task starts once its parents finish and runs its agent on the engine core
          (agents.run_agent); its input is the task, its contract and the user's data;
          an empty or broken reply is retried once
-      -> decision: the planner's own chat continues with every task's conclusion and decides the answer
+      -> decision: a fresh writer session (its own prompt) gets the request, the plan and every conclusion
       -> output check: code number check + judges, <=1 revision; after the revision only a failed number
          check or safety judge withholds the answer, other judge doubts are released as warnings
       -> state.answer, or state.withheld + state.failure
