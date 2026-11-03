@@ -169,6 +169,32 @@ def openrouter(api_key: str | None = None, model: str | None = None) -> LlmProvi
     )
 
 
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_MODEL = "deepseek-flash"
+
+
+def deepseek(api_key: str | None = None, model: str | None = None) -> LlmProvider:
+    """DeepSeek's own API (default the flash model). DEEPSEEK_API_KEY, DEEPSEEK_MODEL, DEEPSEEK_MAX_PARALLEL;
+    DEEPSEEK_THINKING=off answers without reasoning (thinking.type=disabled)."""
+    key = api_key or os.environ.get("DEEPSEEK_API_KEY", "")
+    if not key:
+        raise ValueError("no DeepSeek API key: set DEEPSEEK_API_KEY")
+    thinking = os.environ.get("DEEPSEEK_THINKING", "on").strip().lower() != "off"
+    return LlmProvider(
+        name="deepseek",
+        base_url=os.environ.get("DEEPSEEK_BASE_URL", DEEPSEEK_BASE_URL).rstrip("/"),
+        api_key=key,
+        models=dict.fromkeys(ROLES, model or os.environ.get("DEEPSEEK_MODEL", DEEPSEEK_MODEL)),
+        timeout=float(os.environ.get("DEEPSEEK_TIMEOUT", "300")),
+        max_parallel=max(1, int(os.environ.get("DEEPSEEK_MAX_PARALLEL", "8"))),
+        context_window=int(os.environ.get("DEEPSEEK_CONTEXT", "131072")),
+        max_tokens=int(os.environ.get("DEEPSEEK_MAX_TOKENS", "4096")),
+        extra_body={"thinking": {"type": "enabled" if thinking else "disabled"}},
+        thinking_off_body={"thinking": {"type": "disabled"}},
+        thinking_tokens=int(os.environ.get("DEEPSEEK_THINKING_TOKENS", "4096")) if thinking else 0,
+    )
+
+
 def provider_by_name(name: str) -> LlmProvider:
     """Resolve the provider names used by benchmark entrypoints."""
     normalized = name.strip().lower().replace("_", "-")
@@ -178,7 +204,9 @@ def provider_by_name(name: str) -> LlmProvider:
         return iteracompute()
     if normalized == "openrouter":
         return openrouter()
-    raise ValueError(f"unknown LLM provider {name!r}; choose itera, local or openrouter")
+    if normalized == "deepseek":
+        return deepseek()
+    raise ValueError(f"unknown LLM provider {name!r}; choose itera, local, openrouter or deepseek")
 
 
 TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure

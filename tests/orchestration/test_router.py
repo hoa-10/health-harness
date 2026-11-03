@@ -571,3 +571,11 @@ def test_openrouter_provider_reads_key_and_model(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY")
     with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
         provider_by_name("openrouter")
+
+
+def test_deepseek_provider_reads_key_and_can_turn_thinking_off(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setenv("DEEPSEEK_THINKING", "off")
+    p = provider_by_name("deepseek")
+    assert p.base_url == "https://api.deepseek.com" and set(p.models.values()) == {"deepseek-flash"}
+    assert p.extra_body == {"thinking": {"type": "disabled"}} and p.thinking_tokens == 0
