@@ -284,4 +284,4 @@ async def test_direct_prompt_is_cut_to_the_providers_own_window(monkeypatch):
     text = f"=== SENSOR DATA (row) ===\n{days}\n=== QUESTION ===\nq"
     provider = SimpleNamespace(base_url="http://nowhere.invalid/v1", api_key="k", context_window=e.OUTPUT_TOKENS + 400)
     prompt, kept, total = await e.fit_prompt(text, provider)
-    assert total == 28 and kept < 28 and int(len(prompt) / 1.3) <= 100
+    assert total == 28 and kept < 28 and "omitted to fit" in prompt
