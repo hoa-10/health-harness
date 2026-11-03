@@ -4,6 +4,7 @@ request (one task for a narrow request, parallel and dependent tasks for a broad
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from dsh_py import prompts as hp
@@ -30,7 +31,8 @@ def validate_lead_plan(text: str, max_tasks: int,
     task_blocks = re.findall(r"(?im)^\s*TASK:\s*", text)
     if task_blocks and len(re.findall(r"(?im)^\s*QUESTION:\s*\S", text)) < len(task_blocks):
         raise PlanError(["every task needs a QUESTION"])
-    nodes = parse_plan(text, ha.plannable(), max_tasks=max_tasks)
+    # every lead task runs in parallel: combining findings is the writer's job, never a dependent task's
+    nodes = [replace(n, depends_on=()) for n in parse_plan(text, ha.plannable(), max_tasks=max_tasks)]
     problems = agent_problems(nodes, options=options)
     for node in nodes:
         if not node.question:

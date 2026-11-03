@@ -28,11 +28,11 @@ ONE_TASK = ("ASSUMPTIONS: 'recently' = the last 28 days\n"
 
 def test_lead_prompt_is_one_mode_generic_and_explains_dag_execution():
     template = hp.LEAD.template
-    for needed in ("ASSUMPTIONS:", "TASK:", "DEPENDS ON:", "PURPOSE:", "$agents"):
+    for needed in ("ASSUMPTIONS:", "TASK:", "PURPOSE:", "$agents"):
         assert needed in template
     lowered = template.lower()
     assert "self" not in lowered.split() and "mode:" not in lowered       # one mode only
-    assert "same time" in lowered and "wait" in lowered                    # parallel vs dependent tasks
+    assert "same time" in lowered and "depends on:" not in lowered          # all lead tasks run in parallel
     assert "one task" in lowered                                           # plan size fits the request
     assert not [tool for tool in WEARABLE_TOOLS if tool in template]       # tools describe themselves
     rendered = hp.LEAD.substitute(agents=ha.catalog_text())
@@ -68,7 +68,7 @@ async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_parallel_and_dependent_tasks_reach_the_dag(tmp_path, monkeypatch):
+async def test_lead_dependencies_are_dropped_so_tasks_run_in_parallel(tmp_path, monkeypatch):
     reply = ("ASSUMPTIONS: none\n"
              "TASK: sleep\nAGENT: sleep_agent\nDEPENDS ON: none\nQUESTION: Measure sleep.\nPURPOSE: One side.\n"
              "TASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\nQUESTION: Measure heart.\nPURPOSE: Other side.\n"
@@ -87,7 +87,7 @@ async def test_parallel_and_dependent_tasks_reach_the_dag(tmp_path, monkeypatch)
     monkeypatch.setattr("dsh_py.runner.run_planned", planned)
     await run_task("Does my sleep affect my heart?", provider=fake_provider(), workspace=tmp_path)
     deps = {node.id: node.depends_on for node in captured["plan"]}
-    assert deps == {"sleep": (), "heart": (), "link": ("sleep", "heart")}
+    assert deps == {"sleep": (), "heart": (), "link": ()}   # lead tasks always run in parallel
 
 
 @pytest.mark.parametrize("tail,problem", [
@@ -152,7 +152,7 @@ def test_bold_labels_and_long_task_ids_still_parse():
             "**DEPENDS ON:** spearman_lead_lag_steps_active_burn_over_window\n"
             "**QUESTION:** Explain the relationship.\n**PURPOSE:** It frames the answer.")
     first, second = validate_lead_plan(plan, 5)
-    assert first.depends_on == () and second.depends_on == (first.id,) and len(first.id) <= 32
+    assert first.depends_on == () and second.depends_on == () and len(first.id) <= 32
 
 
 @pytest.mark.asyncio

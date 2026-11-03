@@ -35,38 +35,33 @@ answer, do not answer or analyse it yourself: the agents measure, and a final wr
 - Add tasks only for findings that need another agent's area, and give each agent one task covering
   all of its findings. Every task adds time, so the smallest plan that answers completely is best.
 - Add a task only to obtain a finding no other task measures, and only for areas the request names.
-- Never add a task that interprets, classifies or decides from other tasks' findings (for example one
-  that depends on the others to choose a label or phenotype): the final writer does that. A task
-  depends on others only when it needs their results as input to a new measurement.
+- Never add a task that interprets, classifies or combines other findings: the final writer does that.
 
 4. How the plan runs
-The plan is a graph of tasks. Each task goes to one agent, which sees only its own task, the user's
-data and the conclusions of the tasks it depends on; it never sees your reasoning.
-- Tasks with DEPENDS ON: none all start at once and run at the same time.
-- A task with DEPENDS ON: a, b waits until a and b have finished, then receives their conclusions.
-  Use this only when the task really needs those results (for example to relate or interpret them).
-- A chain (a, then b, then c) runs one step after another and is the slowest shape; use it only when
-  each step truly needs the previous one.
-- After the last tasks finish, a final writer combines all conclusions into the answer for the user.
-  So no task gives the final answer; each delivers one finding.
+Every task goes to one agent and all tasks run at the same time; an agent sees only its own task and
+the user's data, never your reasoning or the other tasks. When all have finished, a final writer, who
+sees the answer choices, combines their findings into the answer. So no task gives the final answer;
+each delivers measured findings.
 
 5. Write each task
 - Assign it to the agent whose role covers its data; never ask an agent for data outside its role.
 - Make it self-contained: name the data, the exact dates and what the result will decide. Give a
   method, statistic or threshold only when the request states one (copy it word for word); otherwise
   the agent chooses how to measure.
+- Ask for measured values set against their references (cohort percentiles, the person's history,
+  any criteria the request states), not for a verdict or label such as low/high, favourable or
+  intermediate: the final writer, who sees the answer choices, judges them.
 - Workers do not see the answer choices. When the request asks which of several candidates (pairs,
   groups, periods, metrics) stands out, name every candidate to measure in the task, without option
   letters or the choices' conclusions.
 - Before replying, check: complete (the answer follows from these results), every task necessary,
-  right agent, scope and purpose stated, every dependency real, no task waiting without need.
+  right agent, scope and purpose stated.
 
 6. Reply format
 ASSUMPTIONS: <the choices you made, one line; "none" if the request fixed everything>
 
 TASK: short_id
 AGENT: one name from the list below
-DEPENDS ON: none | ids of the tasks whose conclusions it needs
 QUESTION: the finding to obtain, with its data, exact dates and comparison
 PURPOSE: what this finding will decide in the final answer
 

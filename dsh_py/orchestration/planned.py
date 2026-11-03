@@ -115,8 +115,10 @@ def agent_problems(
         scope = ha.AGENTS[n.agent].metrics if n.agent in ha.AGENTS else None
         if scope and (outside := [m for m in mentioned_metrics(" ".join((n.question, n.instructions, *n.must_report)))
                                   if m not in scope]):
+            able = [a for a, spec in ha.AGENTS.items() if a in ha.plannable() and a != n.agent
+                    and (not spec.metrics or {*outside, *(m for m in mentioned_metrics(n.question) if m in scope)} <= set(spec.metrics))]
             problems.append(f"task {n.id!r}: {n.agent} cannot read {', '.join(outside)}; give that measurement to "
-                            "an agent whose role covers it")
+                            f"an agent whose role covers it ({', '.join(able) or 'none'} can read every metric this task names)")
     return problems
 
 
