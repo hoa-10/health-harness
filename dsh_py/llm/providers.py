@@ -162,8 +162,9 @@ def openrouter(api_key: str | None = None, model: str | None = None) -> LlmProvi
         max_parallel=max(1, int(os.environ.get("OPENROUTER_MAX_PARALLEL", "4"))),
         context_window=int(os.environ.get("OPENROUTER_CONTEXT", "131072")),
         max_tokens=int(os.environ.get("OPENROUTER_MAX_TOKENS", "4096")),
-        extra_body={"reasoning": {"effort": "low" if thinking else "minimal"}},
-        thinking_off_body={"reasoning": {"effort": "minimal"}},
+        # reasoning.enabled=false turns thinking off; a model that cannot drop it reasons at its minimum
+        extra_body={"reasoning": {"effort": "low"}} if thinking else {"reasoning": {"enabled": False}},
+        thinking_off_body={"reasoning": {"enabled": False}},
         thinking_tokens=int(os.environ.get("OPENROUTER_THINKING_TOKENS", "4096")) if thinking else 0,
     )
 
