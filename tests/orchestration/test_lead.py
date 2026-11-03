@@ -3,6 +3,8 @@ fits the request (one task for a narrow one, parallel and dependent tasks for a 
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from dsh_py import prompts as hp
@@ -46,11 +48,14 @@ def test_assumptions_line_is_read_from_the_plan():
 
 @pytest.mark.asyncio
 async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path, monkeypatch):
-    seen = []
+    seen, decided = [], []
 
     async def complete(self, req):
         system = req.messages[0]["content"]
         seen.append((system, req.tools))
+        if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False):
+            decided.append(json.dumps(req.messages, ensure_ascii=False))
+            return _text("Your movement was steady.")
         if "You are the lead agent" in system:
             return _text(ONE_TASK)
         if "activity_agent" in system:
@@ -64,6 +69,8 @@ async def test_lead_has_no_tools_and_a_narrow_request_becomes_one_task(tmp_path,
     assert lead_calls and all(not tools for tools in lead_calls)          # the lead only thinks and plans
     assert len(result.state.plan.nodes) == 1 and result.state.assumptions == "'recently' = the last 28 days"
     assert result.state.answer == "Your movement was steady."
+    # one chat: the lead decides with its own request and plan still in the conversation
+    assert len(decided) == 1 and "How active have I been recently?" in decided[0] and "TASK:" in decided[0]
     assert result.state.budget.llm_calls == 3                            # lead, worker, writer
 
 

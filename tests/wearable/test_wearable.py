@@ -218,11 +218,13 @@ async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monke
 
     async def complete(self, req):
         system = req.messages[0]["content"]
+        if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False):
+            system = json.dumps(req.messages[-1]["content"], ensure_ascii=False)   # the lead's chat, now deciding
         if "You are the lead agent" in system:
             seen["lead_tools"] = req.tools
             reply = ("ASSUMPTIONS: none\nTASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\n"
                      "QUESTION: Measure mean resting heart rate over the window.\nPURPOSE: It answers the request.")
-        elif "All tasks of the validated plan have finished" in system:
+        elif "All tasks of the plan have finished" in system:
             seen["writer_system"] = system
             reply = "Mean RHR is 61.\nAnswer: A"
         else:

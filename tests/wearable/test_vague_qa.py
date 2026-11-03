@@ -113,11 +113,13 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
 
     async def complete(self, req):
         system = req.messages[0]["content"]
+        if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False):
+            system = json.dumps(req.messages[-1]["content"], ensure_ascii=False)   # the lead's chat, now deciding
         if "You are the lead agent" in system:
             reply = json.dumps({"tasks": [{"id": "activity", "agent": "activity_agent", "depends_on": [],
                                             "question": "Answer the request.", "rationale": "it answers it",
                                             "must_report": ["a supported conclusion"]}]})
-        elif "All tasks of the validated plan have finished" in system:
+        elif "All tasks of the plan have finished" in system:
             seen["writer_prompt"] = json.dumps(req.messages, ensure_ascii=False)
             reply = "Answer: A"
         else:

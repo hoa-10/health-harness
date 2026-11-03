@@ -22,7 +22,7 @@ from typing import Collection
 from dsh_py import prompts as health_prompts
 from dsh_py.orchestration import agents as health_agents
 from dsh_py.orchestration.dag import PlanError
-from dsh_py.orchestration.lead import (LeadUnavailable, fallback_plan, plan_assumptions, validate_lead_plan,
+from dsh_py.orchestration.lead import (LeadUnavailable, fallback_plan, lead_agent, plan_assumptions, validate_lead_plan,
                                        write_lead_plan)
 from dsh_py.orchestration.planned import RunConfig, run_planned
 from dsh_py.engine.infra.fs import LocalFileSystem
@@ -181,10 +181,11 @@ async def run_task(
     request = f"{model_input}\n\n{state.input.clock}"
     options = getattr(bundle, "options", None) or {}
     lead_llm = budget.wrap(role_llm("hard", thinking=True))
-    nodes, feedback = None, ""
+    lead = lead_agent(lead_llm)   # one chat: it plans now and decides the answer after the tasks
+    nodes, message = None, request
     for attempt in (1, 2):
         try:
-            plan_text = await write_lead_plan(request, lead_llm, feedback)
+            plan_text = await write_lead_plan(lead, message)
             state.assumptions = plan_assumptions(plan_text)
             nodes = validate_lead_plan(plan_text, cfg.max_tasks, options)
             break
@@ -194,8 +195,8 @@ async def run_task(
         except PlanError as error:
             session.append("pipeline/step", {"stage": "plan/invalid", "data": {
                 "attempt": attempt, "problems": error.problems}})
-            feedback = ("\n\nYour previous plan was rejected: " + "; ".join(error.problems)
-                        + "\nReply with a corrected plan in the same format.")
+            message = ("Your plan was rejected: " + "; ".join(error.problems)
+                       + "\nReply with a corrected plan in the same format.")
     if nodes is None and state.failure:
         return TaskResult(state=state, session=session)
     if nodes is None:
@@ -211,6 +212,7 @@ async def run_task(
         verifier_llm=role_llm("hard"), make_registry=make_registry,
         config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
         prepared_plan=nodes,
+        lead=lead,
     )
     state.choice = _choice(state)
     if state.choice is None:

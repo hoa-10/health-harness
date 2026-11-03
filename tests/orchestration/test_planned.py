@@ -179,7 +179,7 @@ def role_of(system: str) -> str:
         return "answer"
     if "You are the verifier" in system:
         return "verifier"
-    if "All tasks of the validated plan have finished" in system:
+    if "All tasks of the plan have finished" in system:
         return "writer"
     if "You are the lead agent" in system:
         return "planner"

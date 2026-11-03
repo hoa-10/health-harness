@@ -302,6 +302,7 @@ async def run_planned(
     verifier_llm: LlmCallable | None = None,
     config: RunConfig | None = None,
     prepared_plan: list[TaskNode],
+    lead: ReactLoopAgent | None = None,   # the lead's own chat: it then decides the answer itself
 ) -> None:
     """Run the planned pipeline, writing every outcome into `state`. Never raises
     for ordinary failures: they end up in `state.failure`."""
@@ -457,32 +458,33 @@ async def run_planned(
                     await run_dag(subset, repair_node, cfg.max_parallel)
                     done, artifacts, blocks = merge()
 
-            # 4. Decision: a fresh writer session receives only validated inputs.
-            #    It never inherits the planner's "reply with a plan" system contract.
-            #    5. Output check, <=1 revision, in the writer's own chat.
-            writer_tools = make_registry(ha.WRITER_TOOLS, None, None) if options else ToolRegistry()
-            writer_session = SessionLog()
-            writer_prompt = ha.system_prompt(hp.DECIDE,
-                hp.MULTIPLE_CHOICE if options else "",
-                state.input.output_format,
-            )
-            writer = ReactLoopAgent(
-                session=writer_session,
-                registry=writer_tools,
-                llm=writer_llm,
-                system_prompt=writer_prompt,
-                loop_budget=LoopBudget(
-                    max_steps=2,
-                    max_tool_calls=1,
-                    max_tool_errors=1,
-                    max_no_progress_steps=1,
-                    max_context_tokens=getattr(writer_llm, "context_window", None),
-                ),
-            )
+            # 4. Decision. With `lead`, the lead's own chat continues: it remembers its plan, assumptions
+            #    and why it asked each task, and now receives the conclusions. Without it, a fresh writer.
+            #    5. Output check, <=1 revision, in that same chat.
+            decide = "\n\n".join(p for p in (hp.DECIDE, hp.MULTIPLE_CHOICE if options else "",
+                                             state.input.output_format) if p)
+            if lead is not None:
+                writer, writer_session = lead, lead.session
+                head = decide + "\n\n"
+            else:
+                writer_session = SessionLog()
+                writer = ReactLoopAgent(
+                    session=writer_session,
+                    registry=make_registry(ha.WRITER_TOOLS, None, None) if options else ToolRegistry(),
+                    llm=writer_llm,
+                    system_prompt=ha.system_prompt(decide),
+                    loop_budget=LoopBudget(
+                        max_steps=2,
+                        max_tool_calls=1,
+                        max_tool_errors=1,
+                        max_no_progress_steps=1,
+                        max_context_tokens=getattr(writer_llm, "context_window", None),
+                    ),
+                )
+                head = ("User request:\n" + request
+                        + "\n\nValidated plan:\n" + json.dumps(state.plan.nodes, ensure_ascii=False) + "\n\n")
             writer.followup(
-                "User request:\n" + request
-                + "\n\nValidated plan:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
-                + "\n\nWhat each task concluded:\n\n" + blocks
+                head + "What each task concluded:\n\n" + blocks
                 + (f"\n\nArtifacts: {', '.join(artifacts)}" if artifacts else "")
                 + ("\n\nIndependent verification record:\n"
                    + json.dumps(state.verifications[-1], ensure_ascii=False)

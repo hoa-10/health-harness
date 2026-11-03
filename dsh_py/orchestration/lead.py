@@ -1,5 +1,5 @@
-"""The lead agent: a tool-free planner. It thinks about the request and writes a DAG plan whose size fits the
-request (one task for a narrow request, parallel and dependent tasks for a broad one)."""
+"""The lead agent: tool-free, one chat per run. It writes a plan of parallel tasks sized to the request, and
+after the tasks finish it receives their conclusions in the same chat and decides the answer."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ from dataclasses import replace
 from typing import Any
 
 from dsh_py import prompts as hp
-from dsh_py.engine.agent.subagent import run_subagent
+from dsh_py.engine.agent import ReactLoopAgent
+from dsh_py.engine.agent.subagent import _to_stop_reason, final_assistant_output
+from dsh_py.engine.session.log import SessionLog
 from dsh_py.orchestration import agents as ha
 from dsh_py.orchestration.dag import PlanError, TaskNode, parse_plan
 from dsh_py.orchestration.planned import agent_problems
@@ -54,14 +56,26 @@ def fallback_plan(request: str) -> list[TaskNode]:
                      question=question, rationale="no valid plan was produced; one task answers directly")]
 
 
-async def write_lead_plan(request: str, llm: Any, feedback: str = "") -> str:
-    """One tool-free call: the lead reads the request and its context and replies with the plan."""
+def lead_agent(llm: Any) -> ReactLoopAgent:
+    """The lead's one chat for the whole run: it plans here, and after the tasks finish it receives their
+    conclusions in the same chat and decides the answer, so it remembers its own plan and assumptions."""
     prompt = hp.LEAD.substitute(agents=ha.catalog_text())
-    result = await run_subagent(request + feedback, llm,
-                                system_prompt=ha.system_prompt(prompt, include_analysis=False))
-    if result.stop_reason == "error":
+    return ReactLoopAgent(session=SessionLog(), llm=llm,
+                          system_prompt=ha.system_prompt(prompt, include_analysis=False))
+
+
+async def write_lead_plan(lead: ReactLoopAgent, message: str) -> str:
+    """One tool-free turn in the lead's chat: the request (or a rejection of its last plan) -> the plan."""
+    try:
+        lead.followup(message)
+        await lead.kick()
+    except Exception as e:  # noqa: BLE001
         # the provider failed (after its own retries): not a bad plan, so no rewrite or fallback plan
-        raise LeadUnavailable(f"lead stopped: {result.output[:300]}")
-    if result.stop_reason != "completed":
-        raise PlanError([f"lead stopped: {result.stop_reason}: {result.output[:200]}"])
-    return result.output
+        raise LeadUnavailable(f"lead stopped: {str(e)[:300]}") from e
+    end = next((e.reason.kind for e in reversed(lead.session.events) if e.type == "turn/end"), None)
+    output = final_assistant_output(lead.session)
+    if _to_stop_reason(end) == "error":
+        raise LeadUnavailable(f"lead stopped: {output[:300]}")
+    if _to_stop_reason(end) != "completed":
+        raise PlanError([f"lead stopped: {_to_stop_reason(end)}: {output[:200]}"])
+    return output

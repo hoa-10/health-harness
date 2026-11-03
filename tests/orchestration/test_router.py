@@ -222,7 +222,8 @@ ONE_TASK = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "depends
 
 def _role(req: LlmRequest) -> str:
     system = req.messages[0]["content"]
-    return ("lead" if "You are the lead agent" in system else
+    return ("writer" if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False) else
+            "lead" if "You are the lead agent" in system else
             "answer" if "You turn finished analysis into a multiple-choice answer" in system else
             "writer" if "All tasks of the validated plan have finished" in system else "node")
 
