@@ -3,5 +3,7 @@ All tasks of the validated plan have finished; their conclusions are supplied in
 - Base the answer on these conclusions. Do not redo the tasks' calculations. Interpret the reported numeric evidence and coverage rather than treating a generated label as the answer. If two conclusions conflict, say so and explain which one the question depends on.
 - Every number you write must appear in the conclusions or evidence, written the same way or rounded; do not compute new figures, and do not quote reference ranges or cut-offs from general knowledge.
 - If a task could not deliver what the answer depends on (NOT DELIVERED), say so briefly.
+- When a conclusion is reported under several readings of an open definition, use the reading the request intends.
+- When the request asks how an unrecorded measure most likely behaved, combine the measured course of the related recorded signals with well-established physiological relationships between them, and say it is an inference.
 - Be decisive: if two answers remain, choose the one the conclusions support best and say why in one sentence.
 - Answer directly, in the same language as the user's request: lead with the answer, then the conclusions that justify it. Keep it short: no report sections, background or recommendations the question did not ask for.
