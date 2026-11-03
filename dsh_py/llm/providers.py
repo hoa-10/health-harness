@@ -142,6 +142,32 @@ def iteracompute(
     )
 
 
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_MODEL = "google/gemini-3-flash-preview"
+
+
+def openrouter(api_key: str | None = None, model: str | None = None) -> LlmProvider:
+    """Any model on OpenRouter (default Gemini 3 Flash). OPENROUTER_API_KEY, OPENROUTER_MODEL,
+    OPENROUTER_MAX_PARALLEL; OPENROUTER_THINKING=off asks the model not to reason."""
+    key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
+    if not key:
+        raise ValueError("no OpenRouter API key: set OPENROUTER_API_KEY")
+    thinking = os.environ.get("OPENROUTER_THINKING", "on").strip().lower() != "off"
+    return LlmProvider(
+        name="openrouter",
+        base_url=os.environ.get("OPENROUTER_BASE_URL", OPENROUTER_BASE_URL).rstrip("/"),
+        api_key=key,
+        models=dict.fromkeys(ROLES, model or os.environ.get("OPENROUTER_MODEL", OPENROUTER_MODEL)),
+        timeout=float(os.environ.get("OPENROUTER_TIMEOUT", "300")),
+        max_parallel=max(1, int(os.environ.get("OPENROUTER_MAX_PARALLEL", "4"))),
+        context_window=int(os.environ.get("OPENROUTER_CONTEXT", "131072")),
+        max_tokens=int(os.environ.get("OPENROUTER_MAX_TOKENS", "4096")),
+        extra_body={"reasoning": {"effort": "low" if thinking else "minimal"}},
+        thinking_off_body={"reasoning": {"effort": "minimal"}},
+        thinking_tokens=int(os.environ.get("OPENROUTER_THINKING_TOKENS", "4096")) if thinking else 0,
+    )
+
+
 def provider_by_name(name: str) -> LlmProvider:
     """Resolve the provider names used by benchmark entrypoints."""
     normalized = name.strip().lower().replace("_", "-")
@@ -149,7 +175,9 @@ def provider_by_name(name: str) -> LlmProvider:
         return local_qwen()
     if normalized in {"itera", "iteracompute", "itera-compute"}:
         return iteracompute()
-    raise ValueError(f"unknown LLM provider {name!r}; choose itera or local")
+    if normalized == "openrouter":
+        return openrouter()
+    raise ValueError(f"unknown LLM provider {name!r}; choose itera, local or openrouter")
 
 
 TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure

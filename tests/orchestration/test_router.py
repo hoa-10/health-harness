@@ -560,3 +560,14 @@ def test_local_server_slots_can_be_declared(monkeypatch):
     assert local_qwen().max_parallel == 1
     monkeypatch.setenv("LOCAL_LLM_MAX_PARALLEL", "3")
     assert local_qwen().max_parallel == 3
+
+
+def test_openrouter_provider_reads_key_and_model(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("OPENROUTER_MODEL", "google/gemini-3-flash-preview")
+    p = provider_by_name("openrouter")
+    assert p.base_url == "https://openrouter.ai/api/v1" and p.api_key == "or-key"
+    assert set(p.models.values()) == {"google/gemini-3-flash-preview"}
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+        provider_by_name("openrouter")
