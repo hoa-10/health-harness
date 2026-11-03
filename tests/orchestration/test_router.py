@@ -554,3 +554,9 @@ def test_local_server_context_can_be_declared(monkeypatch):
     assert local_qwen().context_window == 20480
     monkeypatch.delenv("LOCAL_LLM_CONTEXT")
     assert local_qwen().context_window == 32768
+
+
+def test_local_server_slots_can_be_declared(monkeypatch):
+    assert local_qwen().max_parallel == 1
+    monkeypatch.setenv("LOCAL_LLM_MAX_PARALLEL", "3")
+    assert local_qwen().max_parallel == 3

@@ -84,7 +84,8 @@ def local_qwen(
         api_key=api_key or os.environ.get("LOCAL_LLM_API_KEY", "sk-1"),
         models=dict.fromkeys(ROLES, model or os.environ.get("LOCAL_LLM_MODEL", LOCAL_QWEN_MODEL)),
         timeout=600.0,
-        max_parallel=1,
+        # requests sent at once: the server's slot count (llama-server -np); more only queue
+        max_parallel=max(1, int(os.environ.get("LOCAL_LLM_MAX_PARALLEL", "1"))),
         context_window=int(os.environ.get("LOCAL_LLM_CONTEXT", "32768")),   # per-slot n_ctx of the server
         # a greedy 9B model once looped for 17k tokens (11 minutes) in one reply
         max_tokens=int(os.environ.get("LOCAL_LLM_MAX_TOKENS", "2048")),
