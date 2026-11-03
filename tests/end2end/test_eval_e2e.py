@@ -275,3 +275,13 @@ def test_server_errors_are_rerun_not_scored():
     done = {("q1", "harness"): {"choice": None, "failure": "lead stopped: HTTP 500: internal error"},
             ("q2", "harness"): {"choice": None, "failure": "worker stopped: stream reached its idle timeout"}}
     assert [row["id"] for row, _ in pending_jobs(sample, ["harness"], done)] == ["q1", "q2"]
+
+
+async def test_direct_prompt_is_cut_to_the_providers_own_window(monkeypatch):
+    from types import SimpleNamespace
+    from eval.end2end import eval_e2e as e
+    days = "\n".join(f"  2025-01-{d:02d}: Steps={1000 + d}" for d in range(1, 29))
+    text = f"=== SENSOR DATA (row) ===\n{days}\n=== QUESTION ===\nq"
+    provider = SimpleNamespace(base_url="http://nowhere.invalid/v1", api_key="k", context_window=e.OUTPUT_TOKENS + 400)
+    prompt, kept, total = await e.fit_prompt(text, provider)
+    assert total == 28 and kept < 28 and int(len(prompt) / 1.3) <= 100

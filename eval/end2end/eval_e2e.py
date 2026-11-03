@@ -266,7 +266,7 @@ async def fit_prompt(question: str, provider) -> tuple[str, int, int]:
     Token counts come from the server's /tokenize (llama.cpp); without it, ~1.3 characters per token."""
     lines = question.splitlines()
     day = [i for i, l in enumerate(lines) if re.match(r"\s+\d{4}-\d{2}-\d{2}: ", l)]
-    budget = CONTEXT_TOKENS - OUTPUT_TOKENS - 300
+    budget = (getattr(provider, "context_window", None) or CONTEXT_TOKENS) - OUTPUT_TOKENS - 300   # per-slot window
     async with httpx.AsyncClient(timeout=60) as c:
         async def count(text: str) -> int:
             try:
