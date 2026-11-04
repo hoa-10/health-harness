@@ -1,4 +1,4 @@
-"""The health subagents and how one runs. See WEARABLE_TOOLS_PLAN.md for the tool assignment.
+"""The health subagents and how one runs.
 
 Each agent is one AgentSpec: what the planner is told it does, its own tools and the metrics
 those tools may touch (its domain is its permission); its system prompt is its file in

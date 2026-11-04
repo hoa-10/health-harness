@@ -53,7 +53,7 @@ def test_toolbox_wraps_existing_deterministic_wearable_analysis():
     trend = tools.analyze_metric("steps", "trend")
     assert inspected["status"] == "success"
     assert inspected["data"]["metrics"]["steps"]["records"] == 3
-    assert stats["data"]["n"] == 3
+    assert stats["data"]["result"]["n"] == 3
     assert trend["status"] == "success"
 
 

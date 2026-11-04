@@ -19,13 +19,6 @@ def nmad(xs: Sequence[float]) -> float:
     return NMAD * statistics.median(abs(x - m) for x in xs)
 
 
-def quantile(xs: Sequence[float], q: float) -> float:
-    s = sorted(xs)
-    pos = (len(s) - 1) * q
-    lo, hi = math.floor(pos), math.ceil(pos)
-    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
-
-
 def describe(xs: Sequence[float]) -> dict[str, float | int]:
     return {
         "n": len(xs), "mean": statistics.fmean(xs), "median": statistics.median(xs),

@@ -1,4 +1,4 @@
-"""Wearable data layer and analysis tools (WearableQA-style input). See WEARABLE_TOOLS_PLAN.md."""
+"""Wearable data layer and analysis tools (WearableQA-style input)."""
 
 from dsh_py.wearable.data import (
     DOMAINS,

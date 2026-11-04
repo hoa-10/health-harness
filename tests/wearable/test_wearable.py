@@ -59,52 +59,6 @@ def test_compact_input_hides_the_raw_lines():
     assert "BLOOD BIOMARKER PANEL" in compact
 
 
-def test_excursion_count_counts_second_half_days_beyond_threshold():
-    vals = [100.0, 102.0, 98.0, 101.0, 99.0, 100.0, 103.0, 97.0, 100.0, 101.0, 99.0, 100.0, 102.0, 98.0] + [100.0] * 11 + [150.0] * 3
-    b = bundle({"Steps": daily(28, lambda i: vals[i])})
-    res = an.excursion_count(b, "steps")
-    assert res["excursion_days"] == 3 and res["label"] == "several (3-4)" and res["above"] == 3
-
-
-def test_trend_shape_five_way():
-    up = bundle({"RHR": daily(28, lambda i: 50.0 + i + (i % 3))})
-    hump = bundle({"RHR": daily(28, lambda i: 60.0 + 10 - abs(i - 14))})
-    flat = bundle({"RHR": daily(28, lambda i: 60.0 + (1 if i % 2 else -1))})
-    assert an.trend_shape(up, "rhr")["label"] == "up"
-    assert an.trend_shape(hump, "rhr")["label"] == "hump"
-    assert an.trend_shape(flat, "rhr")["label"] == "flat"
-
-
-def test_anomaly_episode_uses_history_median_plus_minus_two_nmad():
-    def f(i):
-        if i < 60:
-            return 60.0 + (i % 5) - 2               # history: 58..62
-        d = i - 60                                   # window day
-        return 90.0 if d in (5, 6, 7, 20, 21) else 60.0
-    b = bundle({"RHR": daily(88, f)})
-    res = an.anomaly_episode(b, "rhr")
-    assert res["sustained_episodes"] == 2 and res["label"] == "two_episodes"
-
-
-def test_recovery_time_counts_days_from_peak_back_to_baseline():
-    def f(i):
-        base = [60.0, 61.0, 59.0, 60.0, 61.0, 59.0, 60.0]
-        if i < 7:
-            return base[i]
-        return {10: 70.0, 11: 75.0, 12: 70.0, 13: 66.0}.get(i, 60.0)
-    res = an.recovery_time(bundle({"RHR": daily(28, f)}), "rhr")
-    assert res["peak_day"] == 11 and res["recovery_days"] == 3 and res["label"] == "moderate"
-
-
-def test_lagged_correlation_same_day_and_lead():
-    a = [float((i * 7) % 11) for i in range(28)]
-    same = bundle({"RHR": daily(28, lambda i: a[i]), "Stress": daily(28, lambda i: 2 * a[i] + 1)})
-    assert an.lagged_correlation(same, "rhr", "avg_stress_level")["label"] == "same day, strong, positive"
-    lead = bundle({"RHR": daily(28, lambda i: a[i]), "Stress": daily(28, lambda i: a[i - 2] if i >= 2 else 5.0)})
-    res = an.lagged_correlation(lead, "rhr", "avg_stress_level")
-    assert res["best_lag"] == 2 and res["label"].startswith("rhr leads avg_stress_level")
-
-
 def test_raw_relationship_tools_return_numbers_without_calibrated_judgements():
     a = [float((i * 7) % 11) for i in range(28)]
     b = bundle({
@@ -125,9 +79,9 @@ def test_read_only_wearable_tools_use_bounded_thread_execution():
     explicitly dispatched off the event loop with an individual timeout."""
     b = bundle({"RHR": daily(28, lambda i: float(i)), "Steps": daily(28, lambda i: 8000.0 + i)})
     tools = {t.name: t for t in create_wearable_tools(
-        b, ["get_window", "summarize", "correlation_table"]
+        b, ["query_metric", "trajectory_profile", "correlation_table"]
     )}
-    assert set(tools) == {"get_window", "summarize", "correlation_table"}
+    assert set(tools) == {"query_metric", "trajectory_profile", "correlation_table"}
     assert all(t.execution_kind == "thread" for t in tools.values())
     assert all(t.is_concurrency_safe is True for t in tools.values())
     assert all(t.timeout_seconds == 10 for t in tools.values())
@@ -175,33 +129,15 @@ async def test_raw_relationship_tools_are_exposed_by_the_registry():
     assert result["by_lag"]["0"]["r"] == 1.0
 
 
-def test_blood_panel_flags_and_homa_ir():
-    b = bundle({"RHR": daily(28, lambda i: 60.0)}, blood="glu: 110.0, ins: 12.0, tg: 180.0, hdl: 35.0, hgba1c: 6.0")
-    res = an.blood_panel_assess(b)
-    assert res["markers"]["glu"]["flag"] == "impaired fasting glucose" and res["markers"]["hdl"]["flag"] == "low"
-    assert res["derived"]["homa_ir"]["flag"] == "insulin resistant"
-    assert len(res["metabolic_syndrome_lab_criteria_met"]) == 3
-
-
-def test_option_screen_and_label_matching():
-    b = bundle({"RHR": daily(28, lambda i: 60.0)}, options={
-        "A": "steps never left its first-half typical range (no excursion days)",
-        "B": "base management solely on body-mass index",
-        "C": "steps departed on several days (3-4 excursion days)"})
-    flags = an.option_screen(b)["options"]
-    assert flags["B"]["violations"] and not flags["A"]["violations"]
-    assert an.match_label_to_option(b, "several (3-4)")["ranked"][0]["option"] == "C"
-
-
 async def test_tools_refuse_metrics_outside_the_permitted_domain():
     b = bundle({"RHR": daily(28, lambda i: 60.0), "Steps": daily(28, lambda i: 8000.0)})
-    tools = {t.name: t for t in create_wearable_tools(b, ["get_window", "summarize"], metrics=("steps",))}
+    tools = {t.name: t for t in create_wearable_tools(b, ["trajectory_profile", "cohort_position"], metrics=("steps",))}
     ok = json.loads(await execute_definition(
-        tools["summarize"], tools["summarize"].parameters(metric="Steps")
+        tools["trajectory_profile"], tools["trajectory_profile"].parameters(metric="Steps")
     ))
-    assert ok["mean"] == 8000.0
+    assert ok["metric"] == "steps"
     with pytest.raises(ValueError, match="outside this agent's permitted metrics"):
-        await execute_definition(tools["get_window"], tools["get_window"].parameters(metric="rhr"))
+        await execute_definition(tools["trajectory_profile"], tools["trajectory_profile"].parameters(metric="rhr"))
     with pytest.raises(ValueError, match="unknown wearable tools"):
         create_wearable_tools(b, ["teleport"])
     assert len(WEARABLE_TOOLS) == len(set(WEARABLE_TOOLS))
@@ -253,7 +189,7 @@ def test_tool_schemas_leave_the_metric_catalog_to_the_input_and_drop_generated_t
     text = json.dumps([s.parameters for s in schemas])
     assert '"title"' not in text
     assert "vo2max" not in text and "avg_stress_level" not in text
-    assert "data profile" in json.dumps(next(s.parameters for s in schemas if s.name == "summarize"))
+    assert "data profile" in json.dumps(next(s.parameters for s in schemas if s.name == "trajectory_profile"))
 
 
 def test_relationships_can_be_measured_over_the_history_and_across_lags():
@@ -284,26 +220,14 @@ def test_data_profile_names_no_tool():
     assert not [t for t in WEARABLE_TOOLS if t in text]
 
 
-def test_history_summary_reports_robust_statistics_not_a_percentile_usual_range():
-    """A tool that calls p10-p90 the 'usual range' contradicts the robust-statistics principle every agent gets."""
-    from dsh_py.wearable.tools import WEARABLE_TOOLS
-    b = bundle({"RHR": daily(90, lambda i: 60.0 + i % 7)})
-    out = an.history_summary(b, "rhr")
-    assert "median" in out and "nmad" in out and not any("p10" in k or "usual" in k for k in out)
-    schemas = {d.name: d.to_schema().description for d in create_wearable_tools(b, list(WEARABLE_TOOLS), ["rhr"])}
-    assert "p10" not in schemas["get_history"]
-
-
-def test_position_and_baseline_tools_return_numbers_without_a_threshold_label():
+def test_position_tool_returns_numbers_without_a_threshold_label():
     from dsh_py.wearable import create_wearable_tools
     b = parse_wearable_input(make_input({"Steps": daily(60, lambda i: 9000 if i < 32 else 5000)}))
     b.cohort["steps"] = {"_min": 1000, "p10": 4000, "p25": 6000, "p50": 8000, "p75": 10000, "p90": 12000, "_max": 20000}
-    tools = {d.name: d for d in create_wearable_tools(b, ["cohort_position", "baseline_compare"], ("steps",),
+    tools = {d.name: d for d in create_wearable_tools(b, ["cohort_position"], ("steps",),
                                                       fs=None, shell=None, work_dir=None)}
     pos = json.loads(tools["cohort_position"].execute(tools["cohort_position"].parameters(metric="steps"), None))
-    base = json.loads(tools["baseline_compare"].execute(tools["baseline_compare"].parameters(metric="steps"), None))
     assert "percentile" in pos and not {"tertile", "near_boundary"} & set(pos)
-    assert "robust_z" in base and "pct_change" in base and "label" not in base
     for d in tools.values():
         assert "label" not in d.description and "tertile" not in d.description
 

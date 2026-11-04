@@ -99,8 +99,7 @@ Keep the final response to one line: ANSWER: <letter>.
 Never use the shell, web, files, or unsupported outside facts."""
 
 
-# Semantic fields from the benchmark-fitted analysis library are deliberately
-# removed.  The SDKs receive measurements and test statistics, then perform the
+# Any category field is removed.  The SDKs receive measurements and test statistics, then perform the
 # interpretation and option selection themselves.
 _INTERPRETIVE_FIELDS = {
     "actual_shape",
@@ -227,20 +226,23 @@ class WearableToolbox:
             return _failure(exc)
 
     def analyze_metric(self, metric: str, analysis: str) -> dict[str, Any]:
-        """Analyze one signal. analysis: summary, history, baseline, cohort, excursions, trend, anomaly, or recovery."""
+        """Analyze one signal. analysis: summary, history, baseline, cohort, trend, shifts, or deviations."""
         try:
+            from datetime import timedelta
+
             from dsh_py.wearable import resolve_metric
 
-            m = resolve_metric(metric)
+            b, m = self.bundle, resolve_metric(metric)
+            before = b.window_start - timedelta(days=1)
+            first = min(b.values[m]) if b.values.get(m) else before
             actions = {
-                "summary": lambda: wearable_analysis.summarize(self.bundle, m),
-                "history": lambda: wearable_analysis.get_history(self.bundle, m),
-                "baseline": lambda: wearable_analysis.baseline_compare(self.bundle, m),
-                "cohort": lambda: wearable_analysis.cohort_position(self.bundle, m),
-                "excursions": lambda: wearable_analysis.excursion_count(self.bundle, m),
-                "trend": lambda: wearable_analysis.trend_shape(self.bundle, m),
-                "anomaly": lambda: wearable_analysis.anomaly_episode(self.bundle, m),
-                "recovery": lambda: wearable_analysis.recovery_time(self.bundle, m),
+                "summary": lambda: wearable_analysis.query_metric(b, m, b.window_start, b.end),
+                "history": lambda: wearable_analysis.query_metric(b, m, first, before),
+                "baseline": lambda: wearable_analysis.compare_periods(b, m, "window", "history"),
+                "cohort": lambda: wearable_analysis.cohort_position(b, m),
+                "trend": lambda: wearable_analysis.trajectory_profile(b, m),
+                "shifts": lambda: wearable_analysis.change_point(b, m),
+                "deviations": lambda: wearable_analysis.deviation_runs(b, m, "history", "median", "nmad", 2.0),
             }
             if analysis not in actions:
                 raise ValueError(f"unknown analysis {analysis!r}; choose one of {', '.join(actions)}")
@@ -255,21 +257,19 @@ class WearableToolbox:
         metric_b: str = "",
         metrics: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Analyze signals together. analysis: correlation, rank_pairs, or rank_triplets."""
+        """Analyze signals together. analysis: correlation (two metrics, lags) or pairwise (all pairs)."""
         try:
             from dsh_py.wearable import resolve_metric
 
             chosen = [resolve_metric(m) for m in metrics] if metrics else [m for m in METRICS if self.bundle.values.get(m)]
             if analysis == "correlation":
-                data = wearable_analysis.lagged_correlation(
+                data = wearable_analysis.correlation_table(
                     self.bundle, resolve_metric(metric_a), resolve_metric(metric_b)
                 )
-            elif analysis == "rank_pairs":
-                data = wearable_analysis.rank_pairs(self.bundle, chosen, top=5)
-            elif analysis == "rank_triplets":
-                data = wearable_analysis.rank_triplets(self.bundle, chosen, top=5)
+            elif analysis == "pairwise":
+                data = wearable_analysis.pairwise_correlations(self.bundle, chosen)
             else:
-                raise ValueError("unknown analysis; choose correlation, rank_pairs, or rank_triplets")
+                raise ValueError("unknown analysis; choose correlation or pairwise")
             return _success(f"Computed {analysis} relationship analysis.", _neutralize(data))
         except Exception as exc:
             return _failure(exc)
@@ -297,7 +297,7 @@ class WearableToolbox:
             return guarded("inspect_data", {}, toolbox.inspect_data)
 
         def analyze_metric(metric: str, analysis: str) -> dict[str, Any]:
-            """Analyze one signal; analysis is summary/history/baseline/cohort/excursions/trend/anomaly/recovery."""
+            """Analyze one signal; analysis is summary/history/baseline/cohort/trend/shifts/deviations."""
             return guarded(
                 "analyze_metric", {"metric": metric, "analysis": analysis},
                 lambda: toolbox.analyze_metric(metric, analysis),
@@ -309,7 +309,7 @@ class WearableToolbox:
             metric_b: str = "",
             metrics: list[str] | None = None,
         ) -> dict[str, Any]:
-            """Analyze multiple signals: correlation/rank_pairs/rank_triplets."""
+            """Analyze multiple signals: correlation/pairwise."""
             return guarded(
                 "analyze_relationship",
                 {"analysis": analysis, "metric_a": metric_a, "metric_b": metric_b, "metrics": metrics},
