@@ -266,6 +266,9 @@ def key_spent(exc: Exception) -> bool:
     """This key cannot serve again (quota spent, unpaid or rejected); a plain rate limit is not. Any limit
     stated per month counts as spent, whatever its wording: it will not lift during a run."""
     message = str(exc).lower()
+    # a quota stated per minute (Google free tier: "quota exceeded ... per minute ... retry in 4s") lifts soon
+    if re.search(r"per ?minute|perminute|retry in \d", message):
+        return False
     monthly = re.search(r"\bmonth(ly)?\b", message) and re.search(r"limit|quota|token", message)
     return bool(monthly) or any(marker in message for marker in _SPENT_MARKERS)
 

@@ -580,3 +580,11 @@ def test_deepseek_provider_reads_key_and_can_turn_thinking_off(monkeypatch):
     p = provider_by_name("deepseek")
     assert p.base_url == "https://api.deepseek.com" and set(p.models.values()) == {"deepseek-flash"}
     assert p.extra_body == {"thinking": {"type": "disabled"}} and p.thinking_tokens == 0
+
+
+def test_a_per_minute_quota_is_a_rate_limit_not_a_spent_key():
+    from dsh_py.llm.providers import key_spent, rate_limited
+    google = LlmRequestError("HTTP 429: Quota exceeded for metric: generate_content_free_tier_requests, limit: 15, "
+                             "description: requests per minute limit exceeded on Free Tier. Please retry in 4.4s.")
+    assert not key_spent(google) and rate_limited(google)
+    assert key_spent(LlmRequestError("HTTP 429: insufficient_quota"))
