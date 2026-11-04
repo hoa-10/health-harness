@@ -56,6 +56,7 @@ def to_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "id": b.get("id", ""),
                     "type": "function",
                     "function": {"name": b.get("name", ""), "arguments": b.get("arguments") or "{}"},
+                    **({"extra_content": b["extra_content"]} if b.get("extra_content") else {}),
                 }
                 for b in blocks
                 if isinstance(b, dict) and b.get("type") == "tool-call"
@@ -217,6 +218,7 @@ class DeepSeekAdapter:
                                 id=tc.get("id"),
                                 name=tc.get("function", {}).get("name") if "function" in tc else None,
                                 arguments=tc.get("function", {}).get("arguments", "") if "function" in tc else "",
+                                extra_content=tc.get("extra_content"),
                             )
 
                         # Finish reason
@@ -239,7 +241,7 @@ class DeepSeekAdapter:
         """Consume stream and aggregate into an LlmResponse."""
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
-        tool_calls_map: dict[int, dict[str, str]] = {}
+        tool_calls_map: dict[int, dict[str, Any]] = {}
         finish_reason = "stop"
         usage_dict: dict[str, Any] | None = None
 
@@ -257,6 +259,8 @@ class DeepSeekAdapter:
                     tool_calls_map[event.index]["name"] = event.name
                 if event.arguments:
                     tool_calls_map[event.index]["arguments"] += event.arguments
+                if event.extra_content:
+                    tool_calls_map[event.index]["extra_content"] = event.extra_content
             elif event.type == "finish":
                 finish_reason = event.reason
                 if event.reason == "error":
@@ -286,6 +290,7 @@ class DeepSeekAdapter:
                 "id": tc["id"],
                 "name": tc["name"],
                 "arguments": tc["arguments"],
+                **({"extra_content": tc["extra_content"]} if tc.get("extra_content") else {}),
             })
 
         return LlmResponse(

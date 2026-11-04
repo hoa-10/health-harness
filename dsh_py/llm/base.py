@@ -42,6 +42,8 @@ class ToolCallDeltaEvent(BaseModel):
     id: str | None = None
     name: str | None = None
     arguments: str = ""
+    # provider data the call must carry back unchanged (Gemini 3: extra_content.google.thought_signature)
+    extra_content: dict[str, Any] | None = None
 
 
 class UsageEvent(BaseModel):

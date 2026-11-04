@@ -195,6 +195,33 @@ def deepseek(api_key: str | None = None, model: str | None = None) -> LlmProvide
     )
 
 
+GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GOOGLE_MODEL = "gemini-3.5-flash-lite"
+
+
+def google(api_key: str | None = None, model: str | None = None) -> LlmProvider:
+    """Gemini on Google's OpenAI-compatible endpoint. GOOGLE_API_KEY, GOOGLE_MODEL, GOOGLE_MAX_PARALLEL;
+    GOOGLE_THINKING=off. Gemini 3 cannot drop thinking entirely: "off" is its minimal effort."""
+    key = api_key or os.environ.get("GOOGLE_API_KEY", "")
+    if not key:
+        raise ValueError("no Google API key: set GOOGLE_API_KEY")
+    thinking = os.environ.get("GOOGLE_THINKING", "on").strip().lower() != "off"
+    off = {"reasoning_effort": "minimal"}
+    return LlmProvider(
+        name="google",
+        base_url=GOOGLE_BASE_URL,
+        api_key=key,
+        models=dict.fromkeys(ROLES, model or os.environ.get("GOOGLE_MODEL", GOOGLE_MODEL)),
+        timeout=float(os.environ.get("GOOGLE_TIMEOUT", "300")),
+        max_parallel=max(1, int(os.environ.get("GOOGLE_MAX_PARALLEL", "8"))),
+        context_window=int(os.environ.get("GOOGLE_CONTEXT", "1000000")),
+        max_tokens=int(os.environ.get("GOOGLE_MAX_TOKENS", "8192")),
+        extra_body={"reasoning_effort": os.environ.get("GOOGLE_EFFORT", "low")} if thinking else off,
+        thinking_off_body=off,
+        thinking_tokens=int(os.environ.get("GOOGLE_THINKING_TOKENS", "4096")) if thinking else 0,
+    )
+
+
 def provider_by_name(name: str) -> LlmProvider:
     """Resolve the provider names used by benchmark entrypoints."""
     normalized = name.strip().lower().replace("_", "-")
@@ -206,7 +233,9 @@ def provider_by_name(name: str) -> LlmProvider:
         return openrouter()
     if normalized == "deepseek":
         return deepseek()
-    raise ValueError(f"unknown LLM provider {name!r}; choose itera, local, openrouter or deepseek")
+    if normalized in {"google", "gemini"}:
+        return google()
+    raise ValueError(f"unknown LLM provider {name!r}; choose itera, local, openrouter, deepseek or google")
 
 
 TRANSIENT_RETRY_DELAY = 2.0   # seconds before the one retry of a model after a transient failure

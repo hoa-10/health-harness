@@ -155,3 +155,14 @@ async def test_error_status_code_handling():
         assert isinstance(events[0], FinishEvent)
         assert events[0].reason == "error"
         assert "401" in events[0].error
+
+
+def test_provider_data_on_a_tool_call_is_sent_back_unchanged():
+    """Gemini 3 rejects a follow-up turn whose tool call lost its thought_signature."""
+    from dsh_py.llm.deepseek_adapter import to_wire_messages
+    sig = {"google": {"thought_signature": "abc"}}
+    wire = to_wire_messages([{"role": "assistant", "content": [
+        {"type": "tool-call", "id": "c1", "name": "query_metric", "arguments": "{}", "extra_content": sig},
+        {"type": "tool-call", "id": "c2", "name": "query_metric", "arguments": "{}"}]}])
+    calls = wire[0]["tool_calls"]
+    assert calls[0]["extra_content"] == sig and "extra_content" not in calls[1]
