@@ -1,91 +1,156 @@
-# dsh_py — health-data agent harness
+# HealthHarness
 
-A Python port of the DeepSeek Harness core, specialised for wearable health data (WearableQA format).
-One lead agent works each request in a tool loop: it surveys the data with its own neutral tools, answers when
-the results settle the request, and delegates parallel tasks to specialist agents (its `delegate` tool) when they
-do not. Its final reply is checked by code (answer line, figures traceable to tool results, safety) and reviewed
-once by an independent model call; on "revise" the lead re-checks with its tools.
+**A tool-grounded agent harness for question answering over personal wearable and sensor data.**
 
-## Layout
+HealthHarness answers questions such as *"Has my resting heart rate changed this month?"* from a person's own
+wearable records. Instead of letting a language model read and reason over long numeric series directly, an
+orchestrator agent plans the work, specialist agents measure the data with deterministic, numbers-only tools,
+and every answer states the metric and the period it was computed from, so that each number can be traced back
+to a measurement.
+
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="HealthHarness architecture" width="100%">
+</p>
+
+---
+
+## Highlights
+
+- **Tool-grounded measurements.** The model never reads raw records. Tools return numbers only (levels, cohort
+  percentiles, trends, out-of-range days, lagged correlations, blood-derived indices), and judging them is left
+  to the agents.
+- **Orchestrator and specialists.** An orchestrator turns each question into a small plan of tasks for five
+  specialists (activity, sleep, cardiovascular, correlation, clinical), with an optional code agent for
+  computations outside the tool catalogue. Independent tasks run in parallel.
+- **Shared, guarded tool loop.** All specialists run the same engine: each tool call passes a guard (own tools
+  and metrics only, no repeated calls), results are kept in a fact ledger, and replies must follow a
+  conclusion-plus-evidence contract.
+- **Verifiable answers.** Code checks that every number in an answer appears in the tool results, and each
+  answer declares its metric and period.
+- **Benchmarks.** Evaluation on WearableQA and on two benchmarks we introduce: SensorQA-MC (label-verified
+  multiple-choice questions over ExtraSensory activity labels) and Vague-QA (questions with vague time
+  expressions, scored on whether the answer used the intended data).
+
+## How it works
+
+A question is processed in three stages.
+
+| Stage | What happens |
+|---|---|
+| **1. Data collection and processing** | The raw daily records are parsed into a structured table (one column per metric, missing days marked as missing). Tool functions compute what the agents need; the orchestrator only sees a short description of the recordings. |
+| **2. Delegation and verification** | The orchestrator understands the request, identifies the data it needs and writes one task per specialist. Each specialist measures its part of the data in the shared tool loop and replies with a conclusion and the tool results it rests on. |
+| **3. Output** | The orchestrator combines the conclusions into an answer that states its metric and period. Every number is checked against the tool results, and an independent model call reviews the answer once. |
+
+<p align="center">
+  <img src="docs/assets/tool_loop.png" alt="Shared tool loop of the specialist agents" width="62%">
+</p>
+
+## Results
+
+All agent systems use the same open model, **Qwen3.8-27B** with thinking disabled.
+
+| Benchmark | HealthHarness | PHIA | PHA | Model alone |
+|---|---|---|---|---|
+| **WearableQA** (4,084 questions), accuracy | **77.2%** | 64.2% | 62.6% | 39.1% |
+| **SensorQA-MC** (1,360 questions), accuracy | **98.2%** | 96.4% | 92.2% | 98.1% |
+| **SensorQA-MC hard subset** (576), accuracy | **97.4%** | 94.4% | 88.4% | 96.7% |
+| **Vague-QA** (390 questions), accuracy | **95.4%** | 84.9% | 94.6% | — |
+| **Vague-QA**, correct *and* based on the intended data (ALL) | **86.7%** | 34.9% | 79.0% | — |
+
+- On WearableQA, HealthHarness also exceeds the best proprietary model reported for the benchmark with
+  chain-of-thought prompting (Gemini 3.1 Pro, 72.9%). With **Gemma-4-26B-A4B** as backbone it reaches 72.2%,
+  against 42.5% reported for the same model with chain-of-thought prompting.
+- The largest gains are on questions that require exact computation, such as counting days outside a usual
+  range or estimating recovery times.
+
+<p align="center">
+  <img src="docs/assets/wearableqa_categories.png" alt="WearableQA accuracy by category" width="48%">
+  &nbsp;
+  <img src="docs/assets/vague_qa_results.png" alt="Vague-QA results" width="46%">
+</p>
+
+### Example answer
+
+A HealthHarness answer to a Vague-QA question, shown in conversational form. The numbers, the metric and the
+period come from an actual run.
+
+<p align="center">
+  <img src="docs/assets/output_example.png" alt="Example answer of HealthHarness" width="70%">
+</p>
+
+## Repository layout
 
 ```
-dsh_py/
-  runner.py           entry point: run_task(question, data=..., provider=...)
-  state.py            RunState: the single in-memory state of one run
-  llm/                OpenAI-compatible adapter; providers: local_qwen, iteracompute, openrouter, deepseek
-  orchestration/      lead.py (lead loop, delegate tool, final check and review), planned.py (delegated tasks,
-                      answer checks, RunConfig), agents.py (agent specs: prompt, tools, metrics)
-  wearable/           WearableQA data (JSON split) + neutral analysis tools (numbers only, no labels)
-  prompts/            lead.md, delegate.md (the delegate tool), answer.md (multiple choice), hard/ (worker, review),
-                      specialists/ (domain notes)
-  engine/             harness core: agent loop, tool-call scheduler, session log,
-                      tool registry/pipeline, system prompt, sandboxed fs/shell
-scripts/
-  split_wearableqa.py builds data/wearableqa_split.parquet (data / question / answer, lossless check)
-  run_harness.py      the harness on WearableQA, one question after another
-  run_vague_qa.py     the harness on the Vague-QA benchmark (data/vague_qa)
-eval/                 our harness's evaluation and benchmark code (no outputs)
-  end2end/            WearableQA end-to-end eval (eval_e2e.py: harness and model-only), loop and lead-design
-                      protocols, paired comparison (compare_protocols.py)
-  sensorqa/           SensorQA-MC build, verification and runner
-  vague_qa/           Vague-QA scorer
-  hpc/                HPC launchers: run_hpc.sh (WearableQA), run_survey.sh (lead-design ablation),
-                      run_plan_ablation.sh, run_hpc_vague.sh (Vague-QA), run_all_*.sh (harness + baselines)
-  colab/              Colab notebooks (vLLM server + runs)
-baselines/            every system we compare against (same model, same questions)
-  phia/               PHIA: phia_wearableqa.py, run_phia.sh, setup_offline.sh (+ requirements.txt),
-                      upstream/ = the official repo (git-ignored)
-  pha/                PHA: pha_wearableqa.py, run_pha.sh, upstream/ = the official repo (git-ignored)
-  sdk/                Codex / Antigravity SDK agents: run_sdk_agents.py (WearableQA), run_sdk_vague.py (Vague-QA)
-  common/             vague_rows.py: Vague-QA inputs and records shared by the baselines
-tests/                mirrors dsh_py/
-data/                 inputs only (git-ignored): WearableQA parquet (original + split), Vague-QA questions,
-                      per-user daily records
-results/              every run output (git-ignored)
-  wearableqa/         <run>.jsonl + <run>_report.txt + <run>_traces/, work/ (per-question workspaces)
-  sdk_baselines/      SDK agent baselines (Antigravity, Codex)
-  vague_qa/           Vague-QA results and scores
+dsh_py/                 the harness
+  runner.py             entry point: run_task(prompt, provider=...)
+  orchestration/        orchestrator (lead), delegation and task execution, answer checks, agent specs
+  engine/               agent loop, tool scheduler, session log, tool registry, sandboxed fs/shell
+  wearable/             WearableQA data model and numbers-only measurement tools
+  sensor/               minute-level activity-label tools (SensorQA-MC)
+  prompts/              orchestrator, specialist, reviewer and output-contract prompts
+  llm/                  OpenAI-compatible adapters and providers
+eval/                   evaluation code
+  end2end/              WearableQA end-to-end evaluation and paired comparisons
+  sensorqa/             SensorQA-MC construction, verification and runner
+  vague_qa/             Vague-QA scoring
+  hpc/, colab/          launch scripts for HPC and Colab
+baselines/              PHIA, PHA and SDK-agent baselines (same model, same questions)
+apps/chat/              a small chat demo over Vague-QA records (see below)
+scripts/                data preparation and single-run scripts
+tests/                  unit tests, mirroring dsh_py/
 ```
 
-## Providers
+Benchmark data (`data/`) and run outputs (`results/`) are not included in the repository.
 
-Chosen with `HARNESS_PROVIDER` (runner) or `E2E_PROVIDER` (eval): `local`, `itera`, `openrouter`, `deepseek`.
-Keys come from `.env`. No role thinks by default; `HARNESS_THINKING=on` lets the lead think.
+## Getting started
 
-- `local_qwen()` — a model served by llama-server (`LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MAX_PARALLEL`).
-- `iteracompute()` — Qwen3.8-27B on IteraCompute (`ITERACOMPUTE_API_KEY`).
-- `openrouter()` — `OPENROUTER_API_KEY`, default Gemini Flash.
-- `deepseek()` — `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL` (default `deepseek-flash`), `DEEPSEEK_THINKING`.
-- `google()` — `GOOGLE_API_KEY`, default `gemini-3.5-flash-lite`.
+```bash
+# 1. environment (Python 3.11+)
+python -m venv .venv
+.venv/Scripts/python -m pip install -e .          # Linux/macOS: .venv/bin/python
 
-Ablations (`eval_e2e.py --protocol`): `full` (default), `single` (no delegation), `force_plan` (must delegate),
-`no_verify` (no final review).
+# 2. credentials: create a .env file with the key of the provider you use, e.g.
+#    DEEPSEEK_API_KEY=...        or   LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1
 
-## Run
-
+# 3. run the tests
+.venv/Scripts/python -m pytest -q
 ```
-# On the HPC, against the llama-server already running there (HPC_LIMIT=300 for a trial)
-bash eval/hpc/run_hpc.sh
-bash eval/hpc/run_plan_ablation.sh      # single, then force_plan
-bash eval/hpc/run_hpc_vague.sh          # Vague-QA
 
-# WearableQA end-to-end: harness and the model-only baseline on the same questions
-# (--results is a file name inside results/wearableqa/)
-E2E_PROVIDER=deepseek python eval/end2end/eval_e2e.py --modes harness,direct --per-category 100000 --limit 30 \
-    --results <name>.jsonl
-
-# Vague-QA benchmark
-python scripts/run_vague_qa.py
-```
+### Running the harness
 
 ```python
 from dsh_py.runner import run_task
-result = await run_task(question, data=row["data"])
-result.state.choice, result.state.answer, result.state.plan.nodes, result.state.findings
+from dsh_py.llm.providers import deepseek
+
+# `prompt` is a WearableQA-style text: profile, daily records, blood panel, question and options
+result = await run_task(prompt, provider=deepseek())
+print(result.state.choice, result.state.answer)
 ```
 
-## Test
+Evaluation on WearableQA (harness and the model-only baseline on the same questions):
 
+```bash
+E2E_PROVIDER=deepseek python eval/end2end/eval_e2e.py --modes harness,direct --limit 30 --results trial.jsonl
 ```
-.venv/Scripts/python -m pytest -q
+
+Providers are selected with `HARNESS_PROVIDER` (runner) or `E2E_PROVIDER` (evaluation): `local` (a model
+served by llama.cpp or vLLM), `deepseek`, `openrouter`, `google`.
+
+### Chat demo
+
+`apps/chat` is a minimal web chat over the daily records of one Vague-QA user. A DeepSeek model reads the data
+only through a numbers-only tool and replies in natural language, with a chart of the metric it used.
+
+```bash
+export DEEPSEEK_API_KEY=...
+.venv/Scripts/python apps/chat/server.py     # then open http://127.0.0.1:8765
 ```
+
+## Citation
+
+The paper describing HealthHarness is under review. Citation details will be added on publication.
+
+## Authors
+
+Hoale Duc and Minhhuy Le, Intelligent Communication System Laboratory (ICSLab), Phenikaa University, Hanoi,
+Vietnam.
