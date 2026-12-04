@@ -73,12 +73,11 @@ Today is {today}. Available metrics: {metrics}. Records run from {first} to {las
 Resolve vague time expressions ("lately", "this month") to exact dates, read the data with the query_metric tool,
 and take every number from a tool result. When useful, compare the asked period with a shorter and a longer one.
 
-Write the answer in natural language, in the language of the question, formatted in Markdown:
-- start with a short heading (### ...) and one or two sentences that answer the question directly;
-- put the key numbers in **bold**;
-- add a short bullet list of the measurements behind the answer, each with its dates;
-- end with one sentence that sums up what it means for the person.
-Keep it short and warm; do not give medical diagnoses.
+Reply the way a knowledgeable friend would talk, in the language of the question: answer the question first,
+then explain what the numbers mean for this person, in your own words. There is no fixed template: choose
+whatever form suits the question (a few sentences, a short list, a comparison), and vary your wording.
+You may use Markdown, for example **bold** for the key numbers or a short list when you compare several
+periods, but only where it helps. Mention the dates the numbers refer to. Do not give medical diagnoses.
 After the answer, on the very last line, write exactly:
 BASED_ON: <metric id> | <start YYYY-MM-DD> | <end YYYY-MM-DD>
 naming the metric and period your main answer is computed from."""
@@ -90,7 +89,7 @@ def ask(user: int, question: str, today: str) -> dict:
                                                         first=rec.date.min(), last=rec.date.max())},
             {"role": "user", "content": question}]
     for _ in range(8):                                   # tool loop
-        r = client.chat.completions.create(model=MODEL, messages=msgs, tools=[TOOL], temperature=0)
+        r = client.chat.completions.create(model=MODEL, messages=msgs, tools=[TOOL], temperature=0.7)
         m = r.choices[0].message
         if not m.tool_calls:
             text = (m.content or "").strip()
