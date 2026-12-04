@@ -74,14 +74,27 @@ SUBAGENTS.register("code_agent", AgentSpec(
     "the required computation.",
     ("run_python",), ALL_METRICS))
 
+# Minute-level label records (SensorQA) have their own workers and catalog: the wearable catalog, and so the
+# WearableQA prompts, stay exactly as they are.
+SENSOR_SUBAGENTS = SubagentRegistry()
+SENSOR_SUBAGENTS.register("time_use_agent", AgentSpec(
+    "Measures how long the user's reported activities and contexts lasted in a given period, and compares them.",
+    ("label_minutes", "labels_at", "run_python"), ()))
+SENSOR_SUBAGENTS.register("timeline_agent", AgentSpec(
+    "Measures when the user's reported activities and contexts happened: their runs, start and end times, order "
+    "and longest stretches.",
+    ("label_segments", "labels_at", "run_python"), ()))
+CATALOGS = {"wearable": SUBAGENTS, "sensor": SENSOR_SUBAGENTS}
+
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.
 AGENTS = SUBAGENTS.mapping
 SPECIALISTS = ("activity_agent", "sleep_agent", "cardio_agent")   # the domain agents (same tools, own metrics)
-WRITER_TOOLS: tuple[str, ...] = ()  # final choice must be reasoned from worker evidence
 
-# Hard convergence budget for planned workers. The final writer gets no tools.
-WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=2, max_no_progress_steps=2)
+# Hard convergence budget for delegated workers. A tool error usually names its fix (a wrong metric id lists the
+# right ones), so a few are allowed; a repeated call is answered from the run's tool cache, not blocked.
+WORKER_BUDGET = LoopBudget(max_steps=8, max_tool_calls=10, max_tool_errors=4, max_no_progress_steps=3,
+                           block_repeated_tool_calls=False)
 
 _NUMBER = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)*")
 
@@ -91,15 +104,16 @@ _PROMPTS = Path(__file__).parent.parent / "prompts" / "specialists"
 def worker_prompt(name: str, registry: ToolRegistry, node_id: str | None = None) -> str:
     """A worker's system prompt: its role in the run, its domain (role, metrics, its own notes file),
     the tools it was given with their descriptions, how to work, and its reply contract."""
-    spec = SUBAGENTS.get(name)
+    spec = spec_of(name)
     notes = (_PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip() if spec.prompt_file else ""
     files = (f"\n- Files you create (scripts, charts) go under work/{node_id}/."
              if node_id and {"run_python", "make_chart"} & set(spec.tools) else "")
     return NODE.substitute(
         agent=name, role=spec.role,
-        metrics="every recorded metric" if set(spec.metrics) >= set(ALL_METRICS) else ", ".join(spec.metrics),
+        metrics="every recorded metric" if not spec.metrics or set(spec.metrics) >= set(ALL_METRICS)
+        else ", ".join(spec.metrics),
         notes="\n" + notes if notes else "",
-        tools="\n".join(f"- {t.name}: {t.description}" for t in registry.get_available_tools()) or "(none)",
+        tools=", ".join(t.name for t in registry.get_available_tools()) or "(none)",   # their schemas describe them
         files=files)
 
 
@@ -124,7 +138,7 @@ async def run_agent(name: str, message: str, llm: LlmCallable, make_registry: Ma
     `worker_prompt` its system prompt; `message` is its input (a task of the plan); `sections` are
     added to its system prompt. With `node_id` its tools write only under work/<node_id>/; with
     `session` its events go into that log instead of a new one."""
-    spec = SUBAGENTS.get(name)
+    spec = spec_of(name)
     budget = replace(WORKER_BUDGET,
                      max_context_tokens=getattr(llm, "context_window", None))
     registry = make_registry(spec.tools, node_id, spec.metrics)
@@ -136,19 +150,24 @@ async def run_agent(name: str, message: str, llm: LlmCallable, make_registry: Ma
                               loop_budget=budget, session=session)
 
 
-def planner_catalog() -> dict[str, str]:
+def spec_of(name: str) -> AgentSpec:
+    """An agent of any catalog (the wearable one first)."""
+    return SENSOR_SUBAGENTS.get(name) if name in SENSOR_SUBAGENTS.mapping else SUBAGENTS.get(name)
+
+
+def planner_catalog(kind: str = "wearable") -> dict[str, str]:
     """The agents the lead is told about: name -> role."""
-    return {item["name"]: item["role"] for item in SUBAGENTS.render_structured(view="planner")}
+    return {item["name"]: item["role"] for item in CATALOGS[kind].render_structured(view="planner")}
 
 
-def plannable() -> list[str]:
+def plannable(kind: str = "wearable") -> list[str]:
     """Agents a plan may use: every agent with a role."""
-    return list(SUBAGENTS.list(view="plan"))
+    return list(CATALOGS[kind].list(view="plan"))
 
 
-def catalog_text() -> str:
+def catalog_text(kind: str = "wearable") -> str:
     """Compact planner-facing Markdown: capabilities only, never tool or metric identifiers."""
-    return SUBAGENTS.render_markdown(view="planner")
+    return CATALOGS[kind].render_markdown(view="planner")
 
 
 def tools_called(events: Collection[Any]) -> list[str]:

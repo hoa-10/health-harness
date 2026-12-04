@@ -3,8 +3,10 @@
 Short prompts live here as constants; the long ones, which are edited on their own, stay as
 files loaded from dsh_py/prompts/*.md:
 
-    lead.md        the tool-free lead that writes the plan
-    hard/          the planned pipeline's worker (node), decision and verification prompts
+    lead.md        the lead agent: works in a tool loop and answers
+    delegate.md    the description of the lead's `delegate` tool (how to write tasks), with the agent catalog
+    answer.md      how to choose among answer options (added only when the request has options)
+    hard/          the delegated worker (node) and the final answer review (verify)
     specialists/   the domain prompt of each specialist agent
 
 Prompts with placeholders are string.Template: fill them with `.substitute(name=...)`.
@@ -43,16 +45,25 @@ ANALYSIS = """Analysis principles:
 - Do not infer causation from co-occurrence, contradict computed evidence, or invent unavailable measurements.
 - State uncertainty when evidence is thin and recommend the smallest step the evidence supports."""
 
-# added when the input has options A-J
-MULTIPLE_CHOICE = (
-    "This request is a multiple-choice question with options A-J; exactly one is correct. Decide from computed "
-    "evidence (the numeric results of the tools you have, or the conclusions you were given). Interpret the numeric "
-    "evidence yourself, compare every candidate with it, and pick the single best option. Choose an option stating "
-    "the data are insufficient only when the required records or calculation are genuinely unavailable. End your reply "
-    "with a final line exactly in the form `Answer: <letter>`."
-)
+def lead_prompt(survey: bool = True, delegate: bool = True, force: bool = False) -> str:
+    """The lead's system prompt for what it can actually do: measure with its own tools (`survey`), hand work
+    to specialists (`delegate`), and whether it must delegate (`force`). It never mentions an ability it lacks."""
+    if not survey and not delegate:
+        raise ValueError("the lead needs its own tools or the delegate tool")
+    steps = ("survey_must_delegate" if force else "survey_delegate") if survey and delegate else \
+        "survey_only" if survey else "delegate_only"
+    return Template(load("lead")).substitute(
+        delegate_line=" You can also hand work to specialist agents and weigh what they report." if delegate else "",
+        read_line="Read the daily values with your tools." if survey else
+        "You have no tools that read the daily values: the specialists you delegate to measure them.",
+        steps=load(f"lead_steps/{steps}"),
+        tag_rule="\n- A result tagged [F1], [F2], ... is a finding you can hand to a delegated task by its tag."
+        if survey and delegate else "")
 
-LEAD = Template(load("lead"))  # $agents
+
+LEAD = lead_prompt()                     # the lead's system prompt with its own tools and the delegate tool
+DELEGATE = Template(load("delegate"))    # the delegate tool's description: $agents
+ANSWER = load("answer")                  # multiple-choice rules, only for requests with options
 
 
 def clock_note(now: datetime | None = None) -> str:
@@ -60,11 +71,10 @@ def clock_note(now: datetime | None = None) -> str:
     return f"Current local date and time: {(now or datetime.now()):%Y-%m-%d %H:%M (%A)}."
 
 
-# --- planned pipeline -------------------------------------------------------
+# --- delegated tasks and the final review -----------------------------------
 
 NODE = Template(load("hard/node"))          # every worker: $agent, $role, $metrics, $notes, $tools, $files
-DECIDE = load("hard/decide")                # the planner deciding the final answer from the tasks' conclusions
-VERIFY = load("hard/verify")                # fresh-context evidence-ledger review
+VERIFY = load("hard/verify")                # fresh-context review of the lead's proposed answer
 
 NODE_RETRY = Template("""Your previous attempt at this task gave no usable reply:
 $problems
@@ -73,7 +83,8 @@ Previous reply (for reference):
 $previous
 
 Redo the task and reply in the required form (end with CONCLUSION: and EVIDENCE:, then any Missing: lines).""")
-REVISE = Template("""An automatic review rejected your answer:
-$problems
+REVIEWED = Template("""An independent review of your answer raised:
+$issues
 
-Rewrite the full answer, fixing these problems, still using only the conclusions and evidence provided.""")
+Check each point against the data, with your tools if needed. Then give your complete final answer again in the
+same form; keep your answer if the check confirms it.""")

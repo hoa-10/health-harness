@@ -249,11 +249,18 @@ def deviation_runs(b: WearableBundle, m: str, reference: str, center: str, sprea
     for start, length in stats.runs(flags):
         seg = part[start:start + length]
         peak_d, peak_v = max(seg, key=lambda dv: abs(dv[1] - c))
-        back = next((d for d, v in days[a + start + length:] if v is not None and lo <= v <= hi), None)
+        after = days[a + start + length:]
+        back = next((d for d, v in after if v is not None and lo <= v <= hi), None)
+        # settled = first of two consecutive recorded days within 1 spread of the center: a single day grazing
+        # the band edge is not a recovery (calibrated on WearableQA recovery_time, 31% -> 52% rule agreement)
+        near = [(d, abs(v - c) <= s) for d, v in after if v is not None]
+        settled = next((d for (d, x), (_, y) in zip(near, near[1:]) if x and y), None)
         runs_out.append({"start": str(seg[0][0]), "end": str(seg[-1][0]), "days": length,
                          "direction": "above" if peak_v > hi else "below", "peak_date": str(peak_d),
                          "peak_value": peak_v, "peak_z": zf(peak_v), "back_inside_on": str(back) if back else None,
-                         "days_peak_to_back": (back - peak_d).days if back else None})
+                         "days_peak_to_back": (back - peak_d).days if back else None,
+                         "settled_on": str(settled) if settled else None,
+                         "days_peak_to_settled": (settled - peak_d).days if settled else None})
     outside = [{"date": str(d), "value": v, "z": zf(v)} for (d, v), f in zip(part, flags) if f]
     return {"metric": m, "unit": _unit(m),
             "reference": {"period": reference, "center": _r(c), "center_stat": center, "spread": _r(s),

@@ -2,7 +2,7 @@
 
 Normal use has no command-line arguments::
 
-    python scripts/run_sdk_agents.py
+    python baselines/sdk/run_sdk_agents.py
 
 Install the two SDKs and the small MCP bridge first::
 
@@ -20,7 +20,7 @@ Each transient item failure is retried twice, with a growing pause. Before every
 ``/slots`` shows no request still running, so one timed-out item cannot make the next ones queue and time out.
 The default run uses both SDKs, every row, one request at a time, and resumes
 successful rows already present in the JSONL output.
-Progress is printed with timestamps and appended to ``work_runs/sdk_agents.log``.
+Progress is printed with timestamps and appended to ``results/sdk_baselines/sdk_agents.log``.
 
 Codex custom providers use the OpenAI Responses protocol.  The llama.cpp
 server therefore needs a recent build that implements ``POST /v1/responses``.
@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from dsh_py.wearable import METRICS, compact_input, parse_wearable_input  # noqa: E402
@@ -59,7 +59,7 @@ from dsh_py.wearable import analysis as wearable_analysis  # noqa: E402
 
 
 QUESTIONS_FILE = ROOT / "data" / "wearableqa_test.parquet"
-OUTPUT_DIR = ROOT / "work_runs"
+OUTPUT_DIR = ROOT / "results" / "sdk_baselines"
 BENCHMARK_PROTOCOL = "neutral_tools_v2"
 RUNNER_VERSION = "sdk-key-failover-v4"
 OUTPUT_FILE = OUTPUT_DIR / "sdk_agents_neutral_comparison.jsonl"

@@ -1,4 +1,4 @@
-"""Task runner: a tool-free lead agent plans every request as a DAG sized to it.
+"""Task runner: one lead agent works each request in a tool loop and delegates to specialists when needed.
 
     # Qwen3.8-27B on IteraCompute
     result = await run_task("Hôm nay tôi đi bao nhiêu bước?\n<data người dùng dán>", provider=iteracompute())
@@ -11,20 +11,16 @@ Every run writes into one RunState.
 
 from __future__ import annotations
 import asyncio
+import json
 import os
-import re
-import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Collection
 
 from dsh_py import prompts as health_prompts
-from dsh_py.orchestration import agents as health_agents
-from dsh_py.orchestration.dag import PlanError
-from dsh_py.orchestration.lead import (LeadUnavailable, fallback_plan, lead_agent, plan_assumptions, validate_lead_plan,
-                                       write_lead_plan)
-from dsh_py.orchestration.planned import RunConfig, run_planned
+from dsh_py.orchestration.lead import answer_choice, run_lead
+from dsh_py.orchestration.planned import RunConfig
 from dsh_py.engine.infra.fs import LocalFileSystem
 from dsh_py.engine.infra.fs.fs_sandbox import SandboxedFileSystem
 from dsh_py.engine.infra.sandbox import SandboxMode, SandboxPolicy
@@ -39,19 +35,18 @@ from dsh_py.llm.providers import (  # noqa: F401 - re-exported for callers
     provider_by_name,
 )
 from dsh_py.engine.session.log import SessionLog
-from dsh_py.engine.agent.subagent import run_subagent
-from dsh_py.state import Budget, NodeState, RunInput, RunState
+from dsh_py.state import Budget, RunInput, RunState, timeout
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
+from dsh_py import sensor
 from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input
 from dsh_py.wearable.data import bundle_from_json, render_input
 
-# Every tool the runner can build: the wearable groups A-F plus the generic file/shell
-# tools. An agent gets exactly the subset its registry contract declares.
+# Every tool the runner can build: the wearable groups A-F, the minute-record (sensor) tools, plus the generic
+# file/shell tools. An agent gets exactly the subset its registry contract declares.
 BUILTIN_TOOLS: tuple[str, ...] = ("bash", "read_file", "write_file", "edit_file")
-TOOL_NAMES: tuple[str, ...] = (*WEARABLE_TOOLS, *BUILTIN_TOOLS)
-_ANSWER = re.compile(r"Answer:\s*\**\s*\(?([A-J])\b")
+TOOL_NAMES: tuple[str, ...] = tuple(dict.fromkeys((*WEARABLE_TOOLS, *sensor.SENSOR_TOOLS, *BUILTIN_TOOLS)))
 
 
 @dataclass
@@ -120,20 +115,21 @@ async def run_task(
     )
 
     def role_llm(role: str, thinking: bool = False):
-        # Only the planner and the final writer think: they make the decisions; tool-calling steps and
-        # workers run without hidden reasoning, which costs most of a thinking model's time.
-        # HARNESS_THINKING=off turns it off for them too (every call answers directly).
-        thinking = thinking and os.environ.get("HARNESS_THINKING", "on") != "off"
+        # No hidden reasoning by default: every call answers directly. HARNESS_THINKING=on lets the lead think
+        # (workers and the reviewer never do).
+        thinking = thinking and os.environ.get("HARNESS_THINKING", "off") == "on"
         return llm_client.for_role(role, max_tokens=cfg.role_output_tokens.get(role), thinking=thinking)
 
-    if data is not None:
+    if data is not None and (json.loads(data) if isinstance(data, str) else data).get("kind") == "sensor":
+        bundle = sensor.bundle_from_json(data, task)   # minute records with reported labels (SensorQA)
+        model_input = sensor.render_input(task, bundle)
+    elif data is not None:
         bundle = bundle_from_json(data, task)
         model_input = render_input(task, bundle, data_window)
     else:
         bundle = parse_wearable_input(task)
         model_input = compact_input(task, bundle, data_window) if bundle is not None and not include_raw_data else task
 
-    # The tool-free lead plans every request as a DAG sized to it.
     decision_data = {"tier": "lead", "model": "lead", "forced": False}
     session.append("route/decision", decision_data)
     state = RunState(
@@ -143,6 +139,7 @@ async def run_task(
     )
 
     policy = SandboxPolicy(mode=sandbox, workspace_root=root)
+    cache: dict[str, str] = {}   # one question's read-only tool results, shared by the lead and every worker
 
     def make_registry(tools: Collection[str], node_id: str | None = None,
                       metrics: Collection[str] | None = None) -> ToolRegistry:
@@ -171,49 +168,30 @@ async def run_task(
         for name in tools:
             if name in builtin:
                 registry.register(builtin[name]())
-        wearable = [t for t in tools if t in WEARABLE_TOOLS]
-        for definition in create_wearable_tools(bundle, wearable, metrics or ALL_METRICS,
-                                                fs=fs, shell=shell, work_dir=work_dir):
+        if sensor.is_sensor(bundle):
+            definitions = sensor.create_sensor_tools(bundle, [t for t in tools if t in sensor.SENSOR_TOOLS],
+                                                     fs=fs, shell=shell, work_dir=work_dir)
+        else:
+            definitions = create_wearable_tools(bundle, [t for t in tools if t in WEARABLE_TOOLS],
+                                                metrics or ALL_METRICS, fs=fs, shell=shell, work_dir=work_dir,
+                                                cache=cache)
+        for definition in definitions:
             registry.register(definition)
         return registry
 
-    # The lead only thinks and plans (no tools); every request runs as a DAG sized to it.
-    request = f"{model_input}\n\n{state.input.clock}"
-    options = getattr(bundle, "options", None) or {}
-    lead_llm = budget.wrap(role_llm("hard", thinking=True))
-    lead = lead_agent(lead_llm)   # one chat: it plans now and decides the answer after the tasks
-    nodes, message = None, request
-    for attempt in (1, 2):
-        try:
-            plan_text = await write_lead_plan(lead, message)
-            state.assumptions = plan_assumptions(plan_text)
-            nodes = validate_lead_plan(plan_text, cfg.max_tasks, options)
-            break
-        except LeadUnavailable as error:
-            state.failure = str(error)
-            break
-        except PlanError as error:
-            session.append("pipeline/step", {"stage": "plan/invalid", "data": {
-                "attempt": attempt, "problems": error.problems}})
-            message = ("Your plan was rejected: " + "; ".join(error.problems)
-                       + "\nReply with a corrected plan in the same format.")
-    if nodes is None and state.failure:
-        return TaskResult(state=state, session=session)
-    if nodes is None:
-        nodes = fallback_plan(model_input)
-        session.append("pipeline/step", {"stage": "plan/fallback", "data": {"tasks": len(nodes)}})
-    state.mode, state.mode_reason = "PLAN", f"{len(nodes)} task(s)"
-    session.append("pipeline/step", {"stage": "lead/plan", "data": {
-        "tasks": len(nodes), "assumptions": state.assumptions}})
-    await run_planned(
-        state, session=session,
-        planner_llm=lead_llm, node_llm=role_llm("node"),
-        writer_llm=role_llm("hard", thinking=True),
-        verifier_llm=role_llm("hard"), make_registry=make_registry,
-        config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)),
-        prepared_plan=nodes,
-        lead=lead,
-    )
+    try:
+        async with timeout(budget.remaining_seconds()):
+            await run_lead(state, session=session,
+                           lead_llm=budget.wrap(role_llm("hard", thinking=True)),
+                           node_llm=budget.wrap(role_llm("node")),
+                           verifier_llm=budget.wrap(role_llm("hard")),
+                           make_registry=make_registry,
+                           config=replace(cfg, max_parallel=min(cfg.max_parallel, provider.max_parallel)))
+    except TimeoutError:
+        state.failure = f"time budget exhausted ({budget.max_seconds:.0f}s)"
+        for node in state.nodes.values():
+            if node.status in ("pending", "running"):
+                node.status = "failed"
     state.choice = _choice(state)
     if state.choice is None:
         await _complete_answer(state, session, budget.wrap(role_llm("hard")))
@@ -248,8 +226,7 @@ async def _complete_answer(state: RunState, session: SessionLog, llm) -> None:
                                          "data": {"choice": None, "error": f"{type(error).__name__}: {error}"}})
         return
     reply = "".join(b.get("text", "") for b in response.message.get("content", []) if isinstance(b, dict))
-    found = _ANSWER.findall(reply)
-    choice = found[-1] if found and found[-1] in options else None
+    choice = answer_choice(reply, options)
     session.append("pipeline/step", {"stage": "answer/completed", "data": {"choice": choice}})
     if choice:
         state.answer = f"{state.answer.rstrip()}\n\nAnswer: {choice}".lstrip()
@@ -258,6 +235,4 @@ async def _complete_answer(state: RunState, session: SessionLog, llm) -> None:
 
 def _choice(state: RunState) -> str | None:
     """The `Answer: X` letter of a multiple-choice run, if it names a real option."""
-    options = getattr(state.input.data, "options", None) or {}
-    found = _ANSWER.findall(state.answer)
-    return found[-1] if found and found[-1] in options else None
+    return answer_choice(state.answer, getattr(state.input.data, "options", None) or {})

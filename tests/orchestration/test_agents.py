@@ -6,8 +6,7 @@ import json
 import pytest
 
 from dsh_py.orchestration import agents as ha
-from dsh_py.prompts import DECIDE, MULTIPLE_CHOICE
-from dsh_py.orchestration.dag import DEFAULT_CONCLUSION
+from dsh_py.prompts import ANSWER, LEAD
 
 
 def fact(identifier: str, value: float, unit: str) -> dict:
@@ -44,8 +43,8 @@ def test_worker_prompt_states_role_domain_tools_and_contract_without_contradicti
         registry = worker_registry(name)
         prompt = ha.worker_prompt(name, registry, node_id="n1")
         assert prompt.startswith(f"You are {name}, one measurement worker") and spec.role in prompt
-        for t in registry.get_available_tools():                          # every tool it was given, described
-            assert f"- {t.name}: {t.description}" in prompt
+        for t in registry.get_available_tools():                          # every tool it was given, by name
+            assert t.name in prompt and t.description not in prompt          # (its schema carries the description)
         assert "CONCLUSION:" in prompt and "EVIDENCE:" in prompt and "Missing:" in prompt
         assert ("work/n1/" in prompt) == ("run_python" in spec.tools or "make_chart" in spec.tools)
     for gone in ("delegated subagent", "approval", "same language", "recommend", "Medical safety"):
@@ -54,16 +53,15 @@ def test_worker_prompt_states_role_domain_tools_and_contract_without_contradicti
 
 
 def test_agents_do_not_receive_benchmark_calibrated_or_answer_matching_tools():
-    exposed = {tool for spec in ha.AGENTS.values() for tool in spec.tools} | set(ha.WRITER_TOOLS)
+    from dsh_py.orchestration.lead import LEAD_TOOLS
+    exposed = {tool for spec in ha.AGENTS.values() for tool in spec.tools} | set(LEAD_TOOLS)
     assert exposed.isdisjoint(ha.EXCLUDED_BENCHMARK_TOOLS)
     assert set(ha.RAW_RELATIONSHIP_TOOLS) <= set(ha.AGENTS["correlation_agent"].tools)
-    assert ha.WRITER_TOOLS == ()
 
 
 def test_prompts_require_numeric_reasoning_instead_of_calibrated_labels():
     node_prompt = (ha._PROMPTS.parent / "hard" / "node.md").read_text(encoding="utf-8")
-    combined = "\n".join([MULTIPLE_CHOICE, DEFAULT_CONCLUSION,
-                            node_prompt]).lower()
+    combined = "\n".join([ANSWER, LEAD, node_prompt]).lower()
     assert "match_label_to_option" not in combined
     assert "option_screen" not in combined
     assert "answer with its label" not in combined
@@ -71,7 +69,6 @@ def test_prompts_require_numeric_reasoning_instead_of_calibrated_labels():
     assert "tool's label" not in combined
     assert "judgement your tools return" not in combined
     assert "the interpretation is yours" in combined
-    assert not DECIDE.rstrip().endswith("thử")
 
 
 def test_worker_reply_status_is_derived_from_its_missing_lines():
@@ -113,7 +110,7 @@ def test_analysis_workers_can_compute_and_segment_without_calibrated_tools():
 def test_every_role_shares_general_analysis_principles_without_naming_tools_or_question_types():
     from dsh_py.prompts import ANALYSIS
     from dsh_py.wearable.tools import WEARABLE_TOOLS
-    assert ANALYSIS in ha.system_prompt(DECIDE).render()                  # the writer keeps them
+    assert ANALYSIS in ha.system_prompt(LEAD).render()                    # the lead keeps them
     text = ANALYSIS.lower()
     assert not [t for t in WEARABLE_TOOLS if t in text]                 # the tools describe themselves
     for phrase in ("recovery", "excursion", "phenotype", "diagnosis", "concordance", "option"):

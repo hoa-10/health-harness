@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Sequence, Union
 
@@ -127,6 +128,7 @@ class _LoopRuntime:
     terminal_code: str = ""
     seen_calls: set[str] = field(default_factory=set)
     fact_hashes: set[str] = field(default_factory=set)
+    final_checks: int = 0
 
 
 def extract_surface_messages(session: SessionLog) -> list[dict[str, Any]]:
@@ -194,8 +196,70 @@ def compact_tool_history(messages: list[dict[str, Any]], max_context_tokens: int
     return kept
 
 
+KEEP_RECENT_RESULTS = 3          # tool results kept whole when older ones are digested
+DIGEST_CHARS = 400
+DIGEST_NOTE = "(digest of an earlier result; repeat the same call to see it in full) "
+FINAL_CHECK_NOTE = "Your answer was not accepted yet:\n{problems}\nFix this and give your complete final answer again."
+_TAG = re.compile(r"^(\[F\d+\])\s*")
+_KEPT_LINE = re.compile(r"^\s*(TASK|CONCLUSION|NOT DELIVERED)\b")
+
+
+def _scalars(value: Any, prefix: str = "") -> list[str]:
+    """`key=value` for every scalar of a JSON value, depth first; long lists are counted, not listed."""
+    if isinstance(value, dict):
+        return [item for key, child in value.items() for item in _scalars(child, f"{prefix}{key}.")]
+    if isinstance(value, list):
+        if len(value) <= 6 and all(not isinstance(v, (dict, list)) for v in value):
+            return [f"{prefix[:-1]}={value}"] if prefix else [str(value)]
+        return [f"{prefix[:-1]}=[{len(value)} items]"] if prefix else [f"[{len(value)} items]"]
+    if isinstance(value, str) and len(value) > 60:
+        value = value[:60] + "…"
+    return [f"{prefix[:-1]}={value}"] if prefix else [str(value)]
+
+
+def digest_tool_result(text: str, limit: int = DIGEST_CHARS) -> str:
+    """A short, code-made stand-in for a tool result that is no longer recent: a JSON result keeps its scalar
+    fields (the numbers), a delegation result keeps each task's CONCLUSION line, anything else its head. A
+    leading finding tag ([F3]) is kept, so the agent can still refer to it."""
+    tag = ""
+    if found := _TAG.match(text):
+        tag, text = found.group(1) + " ", text[found.end():]
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, (dict, list)):
+        body = "; ".join(_scalars(data))
+    elif kept := [line.strip() for line in text.splitlines() if _KEPT_LINE.match(line)]:
+        body = "\n".join(kept)
+    else:
+        body = text
+    return tag + (body if len(body) <= limit else body[:limit] + " …")
+
+
+def digest_old_results(messages: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+    """The first `count` tool results replaced in place by their digests. Every call keeps its result in its
+    position, so the conversation stays a valid tool-call sequence and the agent still sees which result
+    answered which call. Deterministic: the same `count` always gives the same messages (a stable prefix)."""
+    out, seen = [], 0
+    for message in messages:
+        if message.get("role") == "tool" and seen < count:
+            seen += 1
+            content = message.get("content")
+            text = content if isinstance(content, str) else "\n".join(
+                str(block.get("text", "")) for block in (content or []) if isinstance(block, dict))
+            message = {**message, "content": [{"type": "text", "text": DIGEST_NOTE + digest_tool_result(text)}]}
+        out.append(message)
+    return out
+
+
 class ReactLoopAgent:
-    """Agent loop driving turns and steps against an LLM and ToolRegistry."""
+    """Agent loop driving turns and steps against an LLM and ToolRegistry.
+
+    `check_final(answer) -> problems`: a code-level check of a reply that ends the turn. When it finds
+    problems, they go back to the model as a next-step message and the turn goes on (at most
+    `max_final_checks` times per turn); then the reply stands as it is.
+    """
 
     def __init__(
         self,
@@ -207,8 +271,13 @@ class ReactLoopAgent:
         max_parallel_tool_calls: int = 4,
         max_steps: int | None = None,
         loop_budget: LoopBudget | None = None,
+        check_final: Callable[[str], list[str]] | None = None,
+        max_final_checks: int = 1,
     ) -> None:
         self.session = session
+        self.check_final = check_final
+        self.max_final_checks = max_final_checks
+        self._digested = 0   # tool results shown as digests from now on (only grows: the prefix stays stable)
         self.registry = registry or ToolRegistry()
         self.llm = llm
         self.system_prompt = system_prompt or SystemPromptAssembly()
@@ -245,6 +314,8 @@ class ReactLoopAgent:
                 reason="repeated tool call blocked; use the existing observation and return the conclusion",
                 info=ToolErrorInfo(name="LoopBudgetError", code="REPEATED_TOOL_CALL"),
             )
+        if signature in runtime.seen_calls:
+            return None   # a repeat is answered again (the tools' cache makes it free); it does not spend budget
         if budget.max_tool_calls is not None and runtime.tool_calls >= budget.max_tool_calls:
             runtime.terminal, runtime.terminal_code = True, "TOOL_CALL_BUDGET_EXHAUSTED"
             return DenyDecision(
@@ -303,6 +374,11 @@ class ReactLoopAgent:
         limit = self.loop_budget.max_context_tokens
         if limit is None:
             return messages, tools
+        if estimate_tokens([digest_old_results(messages, self._digested), tools]) \
+                >= limit * self.loop_budget.compact_at_fraction:
+            results = sum(1 for message in messages if message.get("role") == "tool")
+            self._digested = max(self._digested, results - KEEP_RECENT_RESULTS)
+        messages = digest_old_results(messages, self._digested)
         if estimate_tokens([messages, tools]) < limit * self.loop_budget.compact_at_fraction:
             return messages, tools
         had_tool_history = any(message.get("role") == "tool" for message in messages)
@@ -314,6 +390,24 @@ class ReactLoopAgent:
         if estimate_tokens([compacted, tools]) > limit:
             raise RuntimeError(f"context budget exhausted ({limit} estimated tokens)")
         return compacted, tools
+
+    def _with_budget_note(self, messages: list[dict[str, Any]], step: int) -> list[dict[str, Any]]:
+        """After tool results, tell the model what it has left, so it plans its remaining calls instead of being
+        cut off. Model-facing only: the session keeps the results unchanged."""
+        budget, runtime = self.loop_budget, self._runtime
+        if not messages or messages[-1].get("role") != "tool" or (budget.max_steps is None
+                                                                  and budget.max_tool_calls is None):
+            return messages
+        left = []
+        if budget.max_tool_calls is not None:
+            left.append(f"{max(budget.max_tool_calls - runtime.tool_calls, 0)} tool calls")
+        if budget.max_steps is not None:   # this reply and the next ones before the forced final one
+            left.append(f"{max(budget.max_steps - step, 0)} replies that may still call tools")
+        last = messages[-1]
+        content = last.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content or [])
+        note = {"type": "text", "text": f"[budget left: {', '.join(left)}]"}
+        return [*messages[:-1], {**last, "content": [*blocks, note]}]
 
     @property
     def status(self) -> Literal["idle", "running"]:
@@ -501,6 +595,8 @@ class ReactLoopAgent:
         messages = extract_surface_messages(self.session)
         tools = [] if forced_final else [s.__dict__ for s in self.registry.get_available_tools()]
         messages, tools = self._prepare_model_context(messages, tools)
+        if tools:
+            messages = self._with_budget_note(messages, step)
 
         response = await self.llm(messages, tools, signal)
 
@@ -554,6 +650,16 @@ class ReactLoopAgent:
         if tool_call_blocks and forced_final and self.loop_budget.strict_final:
             raise RuntimeError("agent-loop budget reached but the model did not return a conclusion")
         if not tool_call_blocks or forced_final:   # a tool call on the compatibility final step is not run
+            if self.check_final is not None and self._runtime.final_checks < self.max_final_checks:
+                text = "\n".join(block.get("text", "") for block in raw_blocks
+                                 if isinstance(block, dict) and block.get("type") == "text")
+                if problems := self.check_final(text):
+                    self._runtime.final_checks += 1
+                    self.session.append("pipeline/step", {"stage": "final/check",
+                                                          "data": {"turn": turn, "problems": problems}})
+                    self.inbox.push({"role": "user", "content": [{"type": "text", "text": FINAL_CHECK_NOTE.format(
+                        problems="\n".join(f"- {p}" for p in problems))}]}, target="next-step")
+                    return None
             return CompletedReason()
 
         event_start = len(self.session)

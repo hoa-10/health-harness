@@ -12,8 +12,16 @@ work/
 work_runs/
 data/
 archive/
-eval/end2end/work/
-eval/end2end/*.jsonl
-eval/end2end/*.log
-eval/end2end/*_report.txt
-eval/end2end/runs/
+results/
+offline/
+.venv_phia/
+
+# baseline agents cloned from GitHub (code shipped in the HPC zips)
+baselines/phia/upstream/
+baselines/pha/upstream/
+
+# not part of the public repo
+paper_q1/
+.agents/
+skills-lock.json
+plan_future.md

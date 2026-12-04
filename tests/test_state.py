@@ -40,23 +40,12 @@ async def test_budget_aggregates_model_usage_tokens_across_calls():
     }
 
 
-def test_run_config_exposes_independent_ablation_switches():
-    legacy = RunConfig()
-    assert legacy.reasoning_enabled is False
-    assert legacy.verification_enabled is False
-    assert legacy.semantic_repair_enabled is False
-    assert legacy.max_verification_rounds == 1
-
-    full = RunConfig(
-        reasoning_enabled=True,
-        verification_enabled=True,
-        semantic_repair_enabled=True,
-        max_verification_rounds=2,
-    )
-    assert full.reasoning_enabled and full.verification_enabled and full.semantic_repair_enabled
-    assert full.max_verification_rounds == 2
+def test_run_config_defaults_delegate_adaptively_and_review_the_answer():
+    config = RunConfig()
+    assert config.delegation_enabled and config.verification_enabled and not config.force_plan
+    assert RunConfig(delegation_enabled=False).delegation_enabled is False
 
 
-def test_run_config_rejects_negative_verification_rounds():
-    with pytest.raises(ValueError, match="max_verification_rounds"):
-        RunConfig(max_verification_rounds=-1)
+def test_run_config_rejects_a_forced_plan_without_delegation():
+    with pytest.raises(ValueError, match="force_plan"):
+        RunConfig(force_plan=True, delegation_enabled=False)

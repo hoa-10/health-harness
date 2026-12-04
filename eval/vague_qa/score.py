@@ -1,6 +1,6 @@
 """Score a Vague-QA run (scripts/run_vague_qa.py) against the gold queries.
 
-    uv run --no-project --python 3.13 --with pydantic python eval/vague_qa/score.py eval/vague_qa/results.jsonl
+    uv run --no-project --python 3.13 --with pydantic python eval/vague_qa/score.py results/vague_qa/results.jsonl
 
 The agent's final answer ends with METRIC:, DATE_RANGE: and Answer: lines (run_vague_qa.OUTPUT_FORMAT).
 Per question, overall and per question type:

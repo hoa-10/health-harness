@@ -10,7 +10,7 @@ def test_default_run_covers_every_question_offline_and_resumes_one_file_per_prov
     args = run_harness.eval_args()
     assert args[args.index("--per-category") + 1] == str(run_harness.EVERY_QUESTION)
     assert "--offline" in args and args[args.index("--modes") + 1] == "harness"
-    assert args[args.index("--results") + 1].endswith("work_runs/harness_wearableqa_local_lead.jsonl")
+    assert args[args.index("--results") + 1].endswith("results/wearableqa/harness_wearableqa_local_lead.jsonl")
     assert "--routing" not in args
     assert args[args.index("--workers") + 1] == "1"
 

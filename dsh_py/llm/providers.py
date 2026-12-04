@@ -24,7 +24,7 @@ from dsh_py.llm.deepseek_adapter import DeepSeekAdapter
 ROLES = ("easy", "medium", "hard", "node")
 
 LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
-LOCAL_QWEN_MODEL = "unsloth/Qwen3.5-9B-GGUF:Q4_K_M"
+LOCAL_QWEN_MODEL = "Qwen3.8-27B-UD-Q4_K_XL"   # the llama-server on the HPC node
 ITERACOMPUTE_BASE_URL = "https://api.iteracompute.com/v1"
 ITERACOMPUTE_MODEL = "qwen/qwen3.8-27b"
 
@@ -108,7 +108,7 @@ def iteracompute(
     and the existing lowercase ``itera_api_key`` are accepted for compatibility
     with local .env files; the secret is never copied into source or logs.
     """
-    # The key pool is the comma-separated list shared with scripts/run_sdk_agents.py (SDK_AGENT_API_KEYS, or
+    # The key pool is the comma-separated list shared with baselines/sdk/run_sdk_agents.py (SDK_AGENT_API_KEYS, or
     # ITERACOMPUTE_API_KEYS to override it); a single key is used only when no list is configured.
     pool = os.environ.get("ITERACOMPUTE_API_KEYS") or os.environ.get("SDK_AGENT_API_KEYS") or ""
     single = os.environ.get("ITERACOMPUTE_API_KEY") or os.environ.get("ITERA_API_KEY") or os.environ.get("itera_api_key")

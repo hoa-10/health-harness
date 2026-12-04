@@ -24,11 +24,13 @@ sys.path.insert(0, str(ROOT))
 from dsh_py.llm.base import LlmRequest  # noqa: E402
 from dsh_py.llm.deepseek_adapter import DeepSeekAdapter  # noqa: E402
 from dsh_py.orchestration.planned import RunConfig  # noqa: E402
+from dsh_py.wearable.tools import SURVEY_TOOLS  # noqa: E402
 from dsh_py.runner import provider_by_name, run_task  # noqa: E402
 import dsh_py.llm.providers as providers_module  # noqa: E402
 
 HERE = Path(__file__).parent
-WORK = HERE / "work"
+RESULTS = ROOT / "results" / "wearableqa"   # every run file (and its _report.txt, _traces/) lives here
+WORK = RESULTS / "work"
 # id, data (JSON), question (with options), answer, labels; see scripts/split_wearableqa.py
 DATA = Path(os.environ.get("WEARABLEQA_PARQUET", str(ROOT / "data" / "wearableqa_split.parquet")))
 RAW = ROOT / "data" / "wearableqa_test.parquet"   # the original one-prompt rows, for the direct-LLM baseline
@@ -151,27 +153,31 @@ async def server_up(provider) -> bool:
         return False
 
 
+SURVEY = SURVEY_TOOLS
+PROTOCOLS = {   # name -> (delegation, force_plan, verification, lead tools; None = the default lead tools)
+    "full": (True, False, True, None),         # the lead delegates when it judges it needs to; final review
+    "single": (False, False, True, None),      # the lead alone with its tools (single-agent baseline)
+    "force_plan": (True, True, True, None),    # the lead must delegate before answering (always-plan)
+    "no_verify": (True, False, False, None),   # as full, without the final review
+    # survey-tool lead: four survey tools only; specialists keep their own tools
+    "plan_only": (True, True, True, ()),                          # no own tools: must delegate the measuring
+    "survey": (False, False, True, SURVEY),                       # survey alone, then answer
+    "survey_full": (True, False, True, SURVEY),                   # survey, delegates when it judges it needs to
+    "survey_python": (False, False, True, (*SURVEY, "run_python")),
+    "survey_plan": (True, True, True, SURVEY),                    # survey, then must delegate
+    **{f"survey_no_{t.removeprefix('survey_')}": (False, False, True, tuple(x for x in SURVEY if x != t))
+       for t in SURVEY},                                          # leave one survey tool out
+}
+
+
 def ablation_config(name: str, *, max_parallel: int = 1) -> RunConfig:
-    """Build one frozen loop protocol; data tools and task routing stay identical."""
-    modes = {
-        "legacy": (False, False, False),
-        "reasoning_only": (True, False, False),
-        "verify_only": (False, True, False),
-        "verify_repair": (False, True, True),
-        "full": (True, True, True),
-    }
+    """Build one frozen loop protocol; the specialists' tools stay identical."""
     try:
-        reasoning, verification, repair = modes[name]
+        delegation, force_plan, verification, lead_tools = PROTOCOLS[name]
     except KeyError as error:
-        raise ValueError(f"unknown protocol {name!r}; choose one of {', '.join(modes)}") from error
-    return RunConfig(
-        max_parallel=max_parallel,
-        output_policy=False,
-        reasoning_enabled=reasoning,
-        verification_enabled=verification,
-        semantic_repair_enabled=repair,
-        max_verification_rounds=1,
-    )
+        raise ValueError(f"unknown protocol {name!r}; choose one of {', '.join(PROTOCOLS)}") from error
+    return RunConfig(max_parallel=max_parallel, output_policy=False, delegation_enabled=delegation,
+                     force_plan=force_plan, verification_enabled=verification, lead_tools=lead_tools)
 
 
 def backend_trace(session) -> tuple[list[dict], dict | None]:
@@ -211,7 +217,7 @@ def write_trace(traces_dir: Path, row: dict, state, pipeline: list[dict]) -> Pat
 
 
 async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK,
-                      inner_parallel: int = 1, protocol: str = "legacy", traces_dir: Path | None = None,
+                      inner_parallel: int = 1, protocol: str = "full", traces_dir: Path | None = None,
                       routing: str = "lead") -> dict:
     t = time.time()
     # The lead plans every request; saved router results are historical data only.
@@ -245,9 +251,10 @@ async def run_harness(row: dict, provider, offline: bool, workspace: Path = WORK
             "actual_backend": actual_backend,
             "protocol": {
                 "name": protocol,
-                "reasoning": config.reasoning_enabled,
+                "delegation": config.delegation_enabled,
+                "force_plan": config.force_plan,
                 "verification": config.verification_enabled,
-                "semantic_repair": config.semantic_repair_enabled,
+                "lead_tools": None if config.lead_tools is None else list(config.lead_tools),
             },
             "verifications": s.verifications or None,
             "tools": [t for n in s.nodes.values() for t in n.tools],
@@ -481,7 +488,7 @@ async def main() -> None:
     ap.add_argument("--per-category", type=int, default=10)
     ap.add_argument("--limit", type=int, default=0, help="run only the first N sampled questions (0 = all)")
     ap.add_argument("--modes", default="harness,direct")
-    ap.add_argument("--results", default="results.jsonl", help="results file name inside eval/end2end")
+    ap.add_argument("--results", default="results.jsonl", help="results file name inside results/wearableqa")
     ap.add_argument("--run-name", help="name printed on every progress line (default: results file stem)")
     ap.add_argument("--workers", type=int, default=4,
                     help="questions processed concurrently on a normal machine (1-5; default: 4)")
@@ -493,8 +500,8 @@ async def main() -> None:
                     help="run again every (question, mode) whose saved result has no answer; the new result replaces it")
     ap.add_argument("--offline", action="store_true", help="no effect (kept for old commands; literature search was removed)")
     ap.set_defaults(routing="lead")
-    ap.add_argument("--protocol", choices=("legacy", "reasoning_only", "verify_only", "verify_repair", "full"),
-                    default="legacy", help="loop ablation; use a separate --results file for each protocol")
+    ap.add_argument("--protocol", choices=tuple(PROTOCOLS), default="full",
+                    help="loop ablation; use a separate --results file for each protocol")
     args = ap.parse_args()
     try:
         validate_parallelism(args.workers, args.inner_parallel)
@@ -502,16 +509,16 @@ async def main() -> None:
         ap.error(str(exc))
     load_env()
     sys.stdout.reconfigure(encoding="utf-8")
-    results_path = HERE / args.results
+    results_path = RESULTS / args.results
     results_path.parent.mkdir(parents=True, exist_ok=True)   # a run directory, e.g. runs/<timestamp>/legacy.jsonl
     report_path = results_path.with_name(results_path.stem + "_report.txt")
     modes = args.modes.split(",")
     sample = load_sample(args.per_category)
-    if args.limit:
-        sample = sample[:args.limit]   # the sample interleaves categories, so a prefix stays balanced
     if args.ids:
         wanted = set(args.ids.split(","))
         sample = [r for r in load_sample(10_000) if r["id"] in wanted]
+    if args.limit:
+        sample = sample[:args.limit]   # the sample interleaves categories, so a prefix stays balanced
     done: dict[tuple[str, str], dict] = {}
     if results_path.exists():
         for line in results_path.read_text(encoding="utf-8").splitlines():

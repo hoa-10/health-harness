@@ -23,12 +23,12 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-HERE = Path(__file__).parent
+RESULTS = Path(__file__).resolve().parents[2] / "results" / "wearableqa"
 STOPPED = ("budget", "timeout", "time budget", "exhausted")
 
 
 def load(name: str) -> dict[str, dict]:
-    path = Path(name) if Path(name).exists() else HERE / name
+    path = Path(name) if Path(name).exists() else RESULTS / name
     rows: dict[str, dict] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
@@ -116,7 +116,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     text = report(args.files, args.noise)
     first = Path(args.files[0])
-    target = (first if first.exists() else HERE / first).with_name(first.stem + "_comparison.txt")
+    target = (first if first.exists() else RESULTS / first).with_name(first.stem + "_comparison.txt")
     target.write_text(text + "\n", encoding="utf-8")
     print(text)
 

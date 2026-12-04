@@ -9,7 +9,7 @@ import pytest
 import dsh_py.runner as runner
 from dsh_py.engine.agent.loop import LlmResponse
 from dsh_py.llm import DeepSeekAdapter, LlmRequest, local_qwen
-from tests.fixtures import TEST_MODELS, fake_provider
+from tests.fixtures import PASS, TEST_MODELS, call, delegate, fake_provider, role_of, tool_results
 from dsh_py.llm.providers import (
     LlmProvider,
     ROLES,
@@ -216,21 +216,12 @@ async def test_runner_never_calls_external_router_even_with_keys(tmp_path, monke
 
 # --- answer completion and degradation ---------------------------------------------------------------------
 
-ONE_TASK = json.dumps({"tasks": [{"id": "rhr", "agent": "cardio_agent", "depends_on": [],
-                                  "question": "Measure mean rhr.", "rationale": "the answer rests on it"}]})
-
-
-def _role(req: LlmRequest) -> str:
-    system = req.messages[0]["content"]
-    return ("writer" if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False) else
-            "lead" if "You are the lead agent" in system else
-            "answer" if "You turn finished analysis into a multiple-choice answer" in system else
-            "writer" if "All tasks of the validated plan have finished" in system else "node")
-
-
 def _mc_task() -> str:
-    from tests.fixtures import TEST_MODELS, fake_provider, daily, make_input
+    from tests.fixtures import daily, make_input
     return make_input({"RHR": daily(28, lambda i: 60.0)})
+
+
+NO_REVIEW = RunConfig(output_policy=False, verification_enabled=False)
 
 
 async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call(tmp_path, monkeypatch):
@@ -238,13 +229,15 @@ async def test_multiple_choice_run_without_answer_line_gets_one_answer_only_call
 
     async def fake_complete(self, req: LlmRequest):
         calls.append(req)
-        return _text({"lead": ONE_TASK, "answer": "Answer: A"}.get(_role(req), "Mean RHR is 60 bpm."))
+        role = role_of(req.messages[0]["content"])
+        return _text("Answer: A" if role == "answer" else "Mean RHR is 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=NO_REVIEW)
 
-    assert result.state.choice == "A" and [_role(c) for c in calls] == ["lead", "node", "writer", "answer"]
+    # the lead is asked twice to add the answer line, then one answer-only call maps its findings
+    assert result.state.choice == "A" and [role_of(c.messages[0]["content"]) for c in calls] == [
+        "lead", "lead", "lead", "answer"]
     last = json.dumps(calls[-1].messages)
     assert calls[-1].tools == [] and "Mean RHR is 60 bpm." in last and "=== SENSOR DATA" not in last
     assert any(getattr(e, "stage", "") == "answer/completed" for e in result.session)
@@ -258,11 +251,9 @@ async def test_answer_completion_never_guesses_without_findings(tmp_path, monkey
         return _text("")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=NO_REVIEW)
 
-    assert result.state.choice is None and "answer" not in [_role(c) for c in calls]
-
+    assert result.state.choice is None and "answer" not in [role_of(c.messages[0]["content"]) for c in calls]
 
 async def test_transient_provider_error_is_retried_once_on_the_same_model(monkeypatch):
     provider = LlmProvider(name="itera", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"))
@@ -395,7 +386,7 @@ async def test_a_plain_rate_limit_does_not_spend_the_key(monkeypatch):
     assert used == ["k1", "k2"] and providers._SPENT_KEYS == set()
 
 
-# --- thinking only where decisions are made ----------------------------------------------------------------
+# --- thinking is off unless asked for, and then only for the lead ------------------------------------------
 
 def _thinking_provider():
     return LlmProvider(name="itera", base_url="http://test/v1", api_key="k", models=dict.fromkeys(ROLES, "m"),
@@ -403,68 +394,67 @@ def _thinking_provider():
                        thinking_off_body={"reasoning_effort": "none"})
 
 
-async def test_only_the_planner_and_the_writer_think(tmp_path, monkeypatch):
+@pytest.mark.parametrize("setting,lead_thinks", [(None, False), ("on", True)])
+async def test_only_the_lead_may_think_and_only_when_asked(tmp_path, monkeypatch, setting, lead_thinks):
+    if setting is None:
+        monkeypatch.delenv("HARNESS_THINKING", raising=False)
+    else:
+        monkeypatch.setenv("HARNESS_THINKING", setting)
     seen = []
-    plan = ONE_TASK
 
     async def fake_complete(self, req: LlmRequest):
-        role = {"lead": "planner"}.get(_role(req), _role(req))
+        role = role_of(req.messages[0]["content"])
         seen.append((role, self.extra_body.get("reasoning_effort"), req.max_tokens))
-        if role == "planner":
-            return _text(plan)
-        if role == "writer":
-            return _text("Answer: A\nMean RHR 60 bpm.")
-        return _text("CONCLUSION: mean rhr 60 bpm\nEVIDENCE: summarize rhr mean 60 bpm")
+        if role == "lead":
+            if not tool_results(req.messages):
+                return delegate({"id": "rhr", "agent": "cardio_agent", "question": "Measure mean rhr."})
+            return _text("Mean RHR 60 bpm.\nAnswer: A")
+        if role == "review":
+            return _text(PASS)
+        return _text("CONCLUSION: mean rhr 60 bpm\nEVIDENCE: query_metric mean 60 bpm")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
     await runner.run_task(_mc_task(), provider=_thinking_provider(), workspace=tmp_path,
                           config=RunConfig(output_policy=False))
     by_role = {role: (effort, cap) for role, effort, cap in seen}
-    assert by_role["planner"] == ("low", 2048 + 4096) and by_role["writer"] == ("low", 2048 + 4096)
-    assert by_role["node"] == ("none", 2048)
+    assert by_role["lead"] == (("low", 2048 + 4096) if lead_thinks else ("none", 2048))
+    assert by_role["node"] == ("none", 2048) and by_role["review"] == ("none", 2048)
 
 
 async def test_each_agent_run_keeps_a_compact_trace_of_its_tool_calls(tmp_path, monkeypatch):
-    calls = []
-
     async def fake_complete(self, req: LlmRequest):
-        if _role(req) == "lead":
-            return _text(ONE_TASK)
-        calls.append(req)
-        if len(calls) == 1:
-            return LlmResponse(message={"role": "assistant", "content": [
-                {"type": "tool-call", "id": "c1", "name": "compare_periods", "arguments": json.dumps({"metric": "rhr", "period_a": "last_7", "period_b": "prior_21"})}]})
-        return _text("Answer: A\nMean RHR 60 bpm.")
+        role = role_of(req.messages[0]["content"])
+        if role == "lead":
+            if not tool_results(req.messages):
+                return delegate({"id": "rhr", "agent": "cardio_agent", "question": "Measure mean rhr."})
+            return _text("Answer: A")
+        if not tool_results(req.messages):
+            return call("compare_periods", {"metric": "rhr", "period_a": "last_7", "period_b": "prior_21"})
+        return _text("CONCLUSION: Mean RHR 60 bpm.")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
-    trace = result.state.nodes["rhr"].trace
-    call = next(t for t in trace if "call" in t)
-    assert call["call"] == "compare_periods" and '"rhr"' in call["args"]
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=NO_REVIEW)
+    trace = result.state.nodes["d1_rhr"].trace
+    first = next(t for t in trace if "call" in t)
+    assert first["call"] == "compare_periods" and '"rhr"' in first["args"]
     assert any("result" in t and '"mean"' in t["result"] for t in trace)
     assert any(t.get("end") == "completed" for t in trace) and any("say" in t for t in trace)
+    assert result.state.nodes["lead"].tools == ["delegate"]                 # the lead's own trace is kept too
 
 
 async def test_run_python_really_executes_on_the_users_data(tmp_path, monkeypatch):
     """Without this, 'python' could resolve to nothing (or the Windows Store alias) and every computation failed."""
     monkeypatch.delenv("DSH_PYTHON_DIR", raising=False)
-    calls = []
     code = "import json; d = json.load(open('data.json')); print(round(sum(d['rhr'].values()) / len(d['rhr']), 1))"
 
     async def fake_complete(self, req: LlmRequest):
-        if _role(req) == "lead":
-            return _text(ONE_TASK.replace("cardio_agent", "code_agent"))
-        calls.append(req)
-        if len(calls) == 1:
-            return LlmResponse(message={"role": "assistant", "content": [
-                {"type": "tool-call", "id": "c1", "name": "run_python", "arguments": json.dumps({"code": code})}]})
-        return _text("Answer: A\nMean RHR 60 bpm.")
+        if not tool_results(req.messages):
+            return call("run_python", {"code": code})
+        return _text("Mean RHR 60.0 bpm.\nAnswer: A")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path,
-                                   config=RunConfig(output_policy=False))
-    output = next(t["result"] for t in result.state.nodes["rhr"].trace if "result" in t)
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=NO_REVIEW)
+    output = next(t["result"] for t in result.state.nodes["lead"].trace if "result" in t)
     assert '"exit_code": 0' in output and "60.0" in output
 
 

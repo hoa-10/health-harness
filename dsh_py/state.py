@@ -2,7 +2,8 @@
 
     RunState
     ├─ input:    task (question + data), clock, workspace, route decision (tier = level)
-    ├─ plan:     the tasks that ran (id, agent, depends_on, question) + every plan attempt
+    ├─ plan:     the tasks the lead delegated (id, agent, question, purpose) + every delegation
+    ├─ findings: the lead's own tool results by tag (F1, F2, ...), which it can hand to delegated tasks
     ├─ nodes:    {id: one agent run: agent, question, status, attempts, conclusion,
     │            missing, tools called, artifacts, problems, timing}
     ├─ answer, choice, withheld (an answer the output judge held back)
@@ -172,7 +173,8 @@ class RunState:
     choice: str | None = None      # option letter A-J, for multiple-choice inputs
     withheld: str = ""             # the decision's answer when the output judge held it back
     judges: list[dict[str, Any]] = field(default_factory=list)   # output reviews: scores, problems
-    verifications: list[dict[str, Any]] = field(default_factory=list)  # fresh-context evidence reviews
+    verifications: list[dict[str, Any]] = field(default_factory=list)  # independent reviews of the answer
+    findings: dict[str, str] = field(default_factory=dict)       # the lead's tool results by tag (F1, F2, ...)
     warnings: list[str] = field(default_factory=list)            # judge doubts on the released answer
     failure: str | None = None
 

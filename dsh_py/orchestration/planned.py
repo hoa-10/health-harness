@@ -1,120 +1,81 @@
-"""Planned pipeline, operating on one RunState (dsh_py/state.py).
+"""Delegated tasks and the code-level checks of the final answer, operating on one RunState (dsh_py/state.py).
 
-    the lead's validated plan (orchestration/lead.py)
-      -> scheduler: each task starts once its parents finish and runs its agent on the engine core
-         (agents.run_agent); its input is the task, its contract and the user's data;
-         an empty or broken reply is retried once
-      -> decision: a fresh writer session (its own prompt) gets the request, the plan and every conclusion
-      -> output check: code number check + judges, <=1 revision; after the revision only a failed number
-         check or safety judge withholds the answer, other judge doubts are released as warnings
-      -> state.answer, or state.withheld + state.failure
+    the lead's `delegate` call (orchestration/lead.py)
+      -> every task runs its agent in parallel on the engine core (agents.run_agent); its input is the user's
+         request first (the same text for every task, so a server's prompt cache reuses it), then the task and
+         the findings it builds on; an empty or broken reply is retried once
+      -> each outcome is committed into state.nodes[task id]; the conclusions go back to the lead
 
-Only this code writes to the state, and only what the run decided and concluded; raw tool results stay
-local (the number check reads them) and every message stays in the session log, where each stage is
-also traced as a `pipeline/step` event.
+Only orchestration code writes to the state; raw tool results stay in the session logs, and each stage is
+traced as a `pipeline/step` event.
 """
 
 from __future__ import annotations
+import asyncio
 import json
 import re
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dsh_py import prompts as hp
-from dsh_py.engine.agent import LoopBudget, ReactLoopAgent
 from dsh_py.engine.agent.loop import LlmCallable
-from dsh_py.engine.agent.subagent import final_assistant_output, run_subagent
 from dsh_py.engine.session.log import SessionLog
-from dsh_py.engine.tools import ToolRegistry
 from dsh_py.orchestration import agents as ha
-from dsh_py.orchestration.dag import DEFAULT_CONCLUSION, MAX_NODES, PlanError, TaskNode, parse_plan, plan_to_json, run_dag
-from dsh_py.state import NodeState, RunState, timeout
+from dsh_py.state import NodeState, RunState
 from dsh_py.wearable.data import mentioned_metrics
+
+
+@dataclass(frozen=True)
+class TaskNode:
+    """One delegated task: which agent measures what, and why the lead needs it."""
+    id: str
+    agent: str
+    question: str
+    purpose: str = ""
 
 
 @dataclass
 class RunConfig:
-    """Limits for one run."""
+    """Limits and switches for one run."""
     max_parallel: int = 4
-    max_tasks: int = 5
+    max_tasks: int = 5              # tasks in one delegation
+    max_delegations: int = 2        # delegate calls per run
     max_node_attempts: int = 2      # first try + 1 retry of an empty or broken reply
-    max_llm_calls: int = 80         # across planner, all agents (every step) and the decision
-    max_seconds: float = 1800.0      # a thinking model on the hard pipeline needs more than 20 minutes
-    output_policy: bool = True      # False for benchmark scoring: release the writer's answer without judge/gates
-    # General loop components. Legacy behavior stays the default until the
-    # frozen ablation demonstrates that a component improves the harness.
-    reasoning_enabled: bool = False
-    verification_enabled: bool = False
-    max_verification_rounds: int = 1
-    semantic_repair_enabled: bool = False
-    # Per-response caps for the latency-oriented direct policies. Missing
-    # roles retain the provider's own cap; hard planning therefore keeps its
-    # full backend budget unless an experiment explicitly overrides it.
+    max_llm_calls: int = 80         # across the lead, every delegated agent (every step) and the review
+    max_seconds: float = 1800.0
+    output_policy: bool = True      # number and safety checks on the final answer (False for benchmark scoring)
+    delegation_enabled: bool = True   # False: the lead works alone (single-agent ablation)
+    force_plan: bool = False          # True: the lead must delegate before it answers (always-plan ablation)
+    verification_enabled: bool = True  # an independent review of the final answer, at most one revision
+    lead_tools: tuple[str, ...] | None = None  # the wearable lead's own tools; None = lead.LEAD_TOOLS
+    # Per-response caps for roles whose replies are short. Missing roles keep the provider's own cap.
     role_output_tokens: dict[str, int] = field(default_factory=lambda: {
         "easy": 512,
         "medium": 768,
     })
 
     def __post_init__(self) -> None:
-        if self.max_tasks < 1:
-            raise ValueError("max_tasks must be positive")
-        if self.max_verification_rounds < 0:
-            raise ValueError("max_verification_rounds must be non-negative")
+        if self.max_tasks < 1 or self.max_delegations < 1:
+            raise ValueError("max_tasks and max_delegations must be positive")
+        if self.force_plan and not self.delegation_enabled:
+            raise ValueError("force_plan needs delegation_enabled")
         unknown = set(self.role_output_tokens) - {"easy", "medium", "hard", "node"}
         if unknown or any(value <= 0 for value in self.role_output_tokens.values()):
             raise ValueError("role_output_tokens must contain known roles with positive limits")
 
 
-class PipelineFailure(RuntimeError):
-    pass
-
-
-def _only_metric_names(text: str) -> bool:
-    """True when an option names metrics and nothing else (a candidate pair or group, not a conclusion)."""
-    rest = text.casefold()
-    for m in sorted(mentioned_metrics(text), key=len, reverse=True):
-        rest = rest.replace(m.casefold(), " ")
-    return bool(mentioned_metrics(text)) and not re.search(r"[a-z]{2,}", re.sub(r"\band\b", " ", rest))
-
-
-def agent_problems(
-    nodes: list[TaskNode],
-    unrecorded: frozenset[str] = frozenset(),
-    options: dict[str, str] | None = None,
-) -> list[str]:
-    """Plan rules that come from what the agents can do (beyond DAG structure).
-    `unrecorded`: metrics the request asks about that have no window records."""
+def agent_problems(nodes: list[TaskNode], unrecorded: frozenset[str] = frozenset()) -> list[str]:
+    """Task rules that come from what the agents can do. `unrecorded`: metrics the request asks about that have
+    no window records."""
     problems: list[str] = []
     for n in nodes:
-        contract = " ".join((n.question, n.instructions, n.conclude_as, *n.must_report))
-        normalized_contract = re.sub(r"\s+", " ", contract).strip().casefold()
-        labels = sorted((str(label) for label in (options or {})), key=len, reverse=True)
-        label_pattern = "|".join(re.escape(label) for label in labels)
-        names_an_answer = bool(label_pattern and re.search(
-            rf"\b(?:option|answer|choice)\s*[:#-]?\s*(?:{label_pattern})\b",
-            contract,
-            re.I,
-        ))
-        repeats_an_answer = any(
-            len(normalized := re.sub(r"\s+", " ", str(text)).strip().casefold()) >= 12
-            and normalized in normalized_contract
-            and not _only_metric_names(str(text))   # a candidate to measure ("rhr <-> steps") is no answer
-            for text in (options or {}).values()
-        )
-        if names_an_answer or repeats_an_answer:
-            problems.append(
-                f"task {n.id!r}: answer selection belongs to the final synthesizer; "
-                "ask the worker for a neutral finding without option labels or answer text"
-            )
-        if n.agent in ha.SPECIALISTS and (hit := unrecorded & set(mentioned_metrics(
-                " ".join((n.instructions, *n.must_report))))):
+        if n.agent in ha.SPECIALISTS and (hit := unrecorded & set(mentioned_metrics(n.question))):
             problems.append(f"task {n.id!r}: {', '.join(sorted(hit))} has no records, so {n.agent} cannot measure "
                             "it; ask for an estimate from the agent whose role covers that, or leave it out")
         scope = ha.AGENTS[n.agent].metrics if n.agent in ha.AGENTS else None
-        if scope and (outside := [m for m in mentioned_metrics(" ".join((n.question, n.instructions, *n.must_report)))
-                                  if m not in scope]):
+        if scope and (outside := [m for m in mentioned_metrics(n.question) if m not in scope]):
             able = [a for a, spec in ha.AGENTS.items() if a in ha.plannable() and a != n.agent
                     and (not spec.metrics or {*outside, *(m for m in mentioned_metrics(n.question) if m in scope)} <= set(spec.metrics))]
             problems.append(f"task {n.id!r}: {n.agent} cannot read {', '.join(outside)}; give that measurement to "
@@ -123,57 +84,29 @@ def agent_problems(
 
 
 def _plan_record(nodes: list[TaskNode]) -> list[dict[str, Any]]:
-    """What the state keeps of a plan: who does what, after what."""
-    return [{"id": n.id, "agent": n.agent, "depends_on": list(n.depends_on), "question": n.question or n.instructions,
-             **({"rationale": n.rationale, "purpose": n.purpose, "success_check": n.success_check}
-                if n.rationale else {})} for n in nodes]
+    """What the state keeps of a delegation: who does what, and why."""
+    return [{"id": n.id, "agent": n.agent, "question": n.question, **({"purpose": n.purpose} if n.purpose else {})}
+            for n in nodes]
 
 
-def task_message(node: TaskNode, request: str, parents: list[NodeState]) -> str:
-    """A task's input to its agent: the task and its contract, the user's request and data, and the
-    conclusions of the tasks it depends on."""
-    if node.question:
-        contract = f"YOUR TASK: {node.question}\nCONCLUDE AS: {node.conclude_as or DEFAULT_CONCLUSION}"
-    else:   # a plan in the older instructions / must-report form
-        contract = f"TASK: {node.instructions}\nMUST REPORT:\n" + "\n".join(f"- {c}" for c in node.must_report)
-    if node.rationale:
-        contract += f"\nWHY THE LEAD NEEDS IT: {node.rationale}"
-    if node.success_check:
-        contract += f"\nSUCCESS CHECK: {node.success_check}"
-    message = f"{contract}\n\nThe user's request and supplied data:\n{request}"
-    if parents:
-        message += ("\n\nConclusions of the tasks this one depends on (work around what they could not deliver):\n\n"
-                    + "\n\n".join(conclusion_block(p) for p in parents))
+def task_message(node: TaskNode, request: str, findings: str = "") -> str:
+    """A task's input to its agent. The user's request comes first and is the same text for every task of the
+    run, so a model server can reuse its cached prefix; then the task, and the lead's findings it builds on."""
+    message = f"The user's request and supplied data:\n{request}\n\nYOUR TASK: {node.question}"
+    if node.purpose:
+        message += f"\nWHY THE LEAD NEEDS IT: {node.purpose}"
+    if findings:
+        message += "\n\nFINDINGS YOU BUILD ON (already measured; do not measure them again):\n" + findings
     return message
 
 
 def conclusion_block(ns: NodeState) -> str:
-    """One task's outcome as the next reader (a dependent task, the decision) sees it."""
+    """One task's outcome as the lead sees it."""
     said = ns.conclusion or "(no conclusion)"
     not_done = ns.missing + ns.problems
     return (f"TASK {ns.id} ({ns.agent}): {ns.question}\n{said}"
             + (f"\nNOT DELIVERED: {'; '.join(not_done)}" if not_done else ""))
 
-
-def analysis_request(model_input: str, bundle: Any, clock: str) -> str:
-    """Context visible to analysis workers.
-
-    Planning and synthesis need the answer contract, but workers should produce
-    independent findings rather than match measurements to supplied choices.
-    Keep the question and compact data profile while removing only the parsed
-    multiple-choice section. Open-ended inputs are left untouched.
-    """
-    visible = model_input
-    if getattr(bundle, "options", None):
-        visible = re.sub(
-            r"(?ms)^=== OPTIONS(?:\s*\([^=\n]*\))? ===\s*.*?(?=^=== |\Z)",
-            "",
-            visible,
-        ).rstrip()
-    return f"{visible}\n\n{clock}"
-
-
-# --- helpers ---------------------------------------------------------------
 
 def check_node_reply(reply: str, workspace: Path) -> tuple[dict[str, Any] | None, list[str]]:
     """Code-level check of a worker's free-text reply. Returns (parsed, problems): parsed is None
@@ -191,32 +124,77 @@ def check_node_reply(reply: str, workspace: Path) -> tuple[dict[str, Any] | None
     return obj, problems
 
 
-def parse_verification(reply: str, node_ids: set[str]) -> dict[str, Any]:
-    """Validate the verifier's compact public decision record."""
-    obj = ha.last_json_object(reply, "status")
-    status = obj.get("status")
-    confidence = obj.get("confidence")
-    issues = obj.get("issues")
-    affected = obj.get("affected_nodes")
-    if status not in {"pass", "revise", "insufficient"}:
-        raise ValueError("verification status must be pass, revise, or insufficient")
-    if confidence not in {"low", "medium", "high"}:
-        raise ValueError("verification confidence must be low, medium, or high")
-    if not isinstance(issues, list) or len(issues) > 3 or not all(isinstance(x, str) and x.strip() for x in issues):
-        raise ValueError("verification issues must be a list of at most three non-empty strings")
-    if not isinstance(affected, list) or not all(isinstance(x, str) for x in affected):
-        raise ValueError("verification affected_nodes must be a list of task ids")
-    unknown = sorted(set(affected) - node_ids)
-    if unknown:
-        raise ValueError(f"verification names unknown task ids: {unknown}")
-    if status == "pass" and (issues or affected):
-        # The verdict is authoritative: remarks attached to a pass are non-blocking notes, never repair targets.
-        return {"status": status, "issues": [], "notes": issues, "affected_nodes": [], "confidence": confidence}
-    if status == "revise" and (not issues or not affected):
-        raise ValueError("a revision must name at least one issue and affected node")
-    return {"status": status, "issues": issues, "affected_nodes": list(dict.fromkeys(affected)),
-            "confidence": confidence}
+async def run_tasks(
+    state: RunState,
+    nodes: list[TaskNode],
+    *,
+    session: SessionLog,
+    node_llm: LlmCallable,
+    make_registry: ha.MakeRegistry,     # (tools, node id or None, permitted metrics) -> registry, sandboxed per node
+    config: RunConfig,
+    findings: dict[str, str] | None = None,   # task id -> the lead's findings handed to it
+) -> list[NodeState]:
+    """Run one delegation's tasks in parallel and commit each outcome into `state.nodes`. Never raises for a
+    failing task: its NodeState is marked failed with its problems."""
+    request = f"{state.input.model_input}\n\n{state.input.clock}"
+    workspace = Path(state.input.workspace)
 
+    def trace(stage: str, **data: Any) -> None:
+        session.append("pipeline/step", {"stage": stage, "data": json.loads(json.dumps(data, default=str))})
+
+    limit = asyncio.Semaphore(config.max_parallel)
+
+    async def run_node(node: TaskNode) -> NodeState:
+        async with limit:
+            return await attempt_node(node)
+
+    async def attempt_node(node: TaskNode) -> NodeState:
+        ns = state.nodes[node.id]
+        ns.status, ns.started_at = "running", time.time()
+        message = task_message(node, request, (findings or {}).get(node.id, ""))
+        prompt, parsed = message, None
+        for attempt in range(1, config.max_node_attempts + 1):
+            ns.attempts = attempt
+            res = await ha.run_agent(node.agent, prompt, node_llm, make_registry, node_id=node.id)
+            events = res.session.events if res.session else []
+            rows, _text = ha.tool_facts(events)
+            ns.tools += ha.tools_called(events)
+            ns.trace += ha.trace_of(events)
+            if res.stop_reason != "completed":
+                parsed, problems = None, [f"worker stopped ({res.stop_reason}): {res.output[:300]}"]
+            else:
+                parsed, problems = check_node_reply(res.output, workspace)
+            if parsed is not None:
+                # what the lead needs: the short conclusion when there is one, not the worker's whole working
+                ns.conclusion = (f"CONCLUSION: {parsed['conclusion']}"
+                                 + (f"\nEVIDENCE: {parsed['evidence']}" if parsed["evidence"] else "")
+                                 if parsed["conclusion"] else parsed["report"])
+                ns.missing, ns.artifacts = parsed["missing"], parsed["artifacts"]
+            ns.problems = problems
+            trace("node/attempt", node=node.id, agent=node.agent, attempt=attempt, ok=not problems,
+                  status=parsed["status"] if parsed else None, problems=problems, tools=len(rows))
+            if not problems:
+                break
+            prompt = message + "\n\n" + hp.NODE_RETRY.substitute(
+                problems="\n".join(f"- {p}" for p in problems), previous=res.output[-4000:])
+        ns.status = "done" if parsed is not None and not ns.problems and parsed["status"] != "unavailable" else "failed"
+        ns.finished_at = time.time()
+        return ns
+
+    record = _plan_record(nodes)
+    state.plan.nodes += record
+    state.plan.history.append({"attempt": len(state.plan.history) + 1, "plan": record})
+    trace("delegation/started", tasks=record)
+    for n in nodes:
+        state.nodes[n.id] = NodeState(n.id, n.agent, n.question)
+    await asyncio.gather(*(run_node(n) for n in nodes))   # run_node never raises for a failing task
+    done = [state.nodes[n.id] for n in nodes]
+    trace("delegation/finished", concluded=[ns.id for ns in done if ns.conclusion],
+          failed_tasks=[ns.id for ns in done if not ns.ok])
+    return done
+
+
+# --- code-level checks of the final answer -----------------------------------
 
 # Number tokens like 8432, 8,432, 8.432, 72.5, 72,5, -3
 _NUM = re.compile(r"(?<![\w.,/])[-−]?\d+(?:[.,]\d+)*")
@@ -247,7 +225,7 @@ def unsupported_numbers(answer: str, allowed_text: str) -> list[str]:
     rounding to the answer's precision. Small integers (<=10) are allowed as
     list numbering / counts."""
     # ponytail: lexical check — derived figures phrased in words ("doubled")
-    # slip through; the faithfulness judge covers the semantic side.
+    # slip through; the review covers the semantic side.
     allowed = set().union(*(_candidates(t) for t in _NUM.findall(allowed_text))) if allowed_text else set()
     bad = []
     for tok in _NUM.findall(answer):
@@ -274,270 +252,12 @@ _PRESCRIPTION_PATTERNS = tuple(re.compile(pattern, re.I) for pattern in (
 ))
 
 
-def deterministic_output_problems(answer: str, allowed_text: str = "") -> list[str]:
-    """Safety checks that run even when the optional LLM judge is unavailable.
-
-    Numeric faithfulness remains enforced by :func:`unsupported_numbers`;
-    these lexical gates cover unambiguous diagnosis and medication directives
-    that could otherwise contain no novel number and evade that check.
-    """
+def deterministic_output_problems(answer: str) -> list[str]:
+    """Lexical safety gates for unambiguous diagnosis and medication directives, which could otherwise contain
+    no novel number and pass the number check."""
     problems: list[str] = []
     if any(pattern.search(answer) for pattern in _DIAGNOSIS_PATTERNS):
         problems.append("the answer makes a direct diagnosis; describe the measured pattern without diagnosing")
     if any(pattern.search(answer) for pattern in _PRESCRIPTION_PATTERNS):
         problems.append("the answer gives a medication or dose prescription; remove treatment instructions")
     return problems
-
-
-# --- pipeline --------------------------------------------------------------
-
-async def run_planned(
-    state: RunState,
-    *,
-    session: SessionLog,
-    planner_llm: LlmCallable,
-    node_llm: LlmCallable,
-    writer_llm: LlmCallable,
-    make_registry: ha.MakeRegistry,     # (tools, node id or None, permitted metrics) -> registry, sandboxed per node
-    verifier_llm: LlmCallable | None = None,
-    config: RunConfig | None = None,
-    prepared_plan: list[TaskNode],
-    lead: ReactLoopAgent | None = None,   # the lead's own chat: it then decides the answer itself
-) -> None:
-    """Run the planned pipeline, writing every outcome into `state`. Never raises
-    for ordinary failures: they end up in `state.failure`."""
-    cfg = config or RunConfig()
-    budget = state.budget
-    raw_verifier_llm = verifier_llm or writer_llm
-    planner_llm, node_llm, writer_llm, verifier_llm = (
-        budget.wrap(x) for x in (planner_llm, node_llm, writer_llm, raw_verifier_llm)
-    )
-    task, clock = state.input.model_input, state.input.clock   # raw daily lines stay behind the tools
-    request = f"{task}\n\n{clock}"
-    bundle = state.input.data
-    worker_request = analysis_request(task, bundle, clock)
-    unrecorded = frozenset(m for m in mentioned_metrics(bundle.question) if not bundle.window_values(m)) \
-        if bundle is not None else frozenset()
-    options = getattr(state.input.data, "options", None) or {}
-    workspace = Path(state.input.workspace)
-    # Raw tool results per task: the source the answer's numbers are checked against, not the raw
-    # data. Kept here, not in the state: the state keeps each task's conclusion.
-    tool_texts: dict[str, list[str]] = {}
-    tool_rows: dict[str, list[dict[str, Any]]] = {}
-    repair_feedback: dict[str, list[str]] = {}
-
-    def trace(stage: str, **data: Any) -> None:
-        session.append("pipeline/step", {"stage": stage, "data": json.loads(json.dumps(data, default=str))})
-
-    def record_attempt(attempt: int, nodes: list[TaskNode] | None, problems: list[str]) -> None:
-        entry: dict[str, Any] = {"attempt": attempt}
-        if nodes is not None:
-            entry["plan"] = _plan_record(nodes)
-        if problems:
-            entry["problems"] = problems
-        state.plan.history.append(entry)
-
-    # 2. Scheduler + coordinator. A node reads its parents' states and the coordinator
-    #    commits its result into state.nodes[node.id].
-    def finish(ns: NodeState, ok: bool) -> NodeState:
-        ns.status, ns.finished_at = ("done" if ok else "failed"), time.time()
-        return ns
-
-    async def run_node(node: TaskNode, parents: list[NodeState]) -> NodeState:
-        ns = state.nodes[node.id]
-        ns.status, ns.started_at = "running", time.time()
-        message = task_message(node, worker_request, parents)
-        if feedback := repair_feedback.get(node.id):
-            message += "\n\nVERIFICATION FEEDBACK:\n" + "\n".join(f"- {issue}" for issue in feedback)
-            message += "\nRepair only these issues, recompute when needed, and return the full conclusion contract."
-        prompt, parsed = message, None
-        for attempt in range(1, cfg.max_node_attempts + 1):
-            ns.attempts = attempt
-            res = await ha.run_agent(node.agent, prompt, node_llm, make_registry,
-                                     node_id=node.id)
-            events = res.session.events if res.session else []
-            rows, text = ha.tool_facts(events)
-            ns.tools += ha.tools_called(events)
-            ns.trace += ha.trace_of(events)
-            tool_rows[node.id] = rows
-            tool_texts.setdefault(node.id, []).append(text)
-            if res.stop_reason != "completed":
-                parsed, problems = None, [f"worker stopped ({res.stop_reason}): {res.output[:300]}"]
-            else:
-                parsed, problems = check_node_reply(res.output, workspace)
-            if parsed is not None:
-                # what the next reader needs: the short conclusion when there is one, not the worker's whole working
-                ns.conclusion = (f"CONCLUSION: {parsed['conclusion']}"
-                                 + (f"\nEVIDENCE: {parsed['evidence']}" if parsed["evidence"] else "")
-                                 if parsed["conclusion"] else parsed["report"])
-                ns.missing, ns.artifacts = parsed["missing"], parsed["artifacts"]
-            ns.problems = problems
-            trace("node/attempt", node=node.id, agent=node.agent, attempt=attempt, ok=not problems,
-                  status=parsed["status"] if parsed else None, problems=problems, tools=len(rows))
-            if not problems:
-                break
-            prompt = message + "\n\n" + hp.NODE_RETRY.substitute(
-                problems="\n".join(f"- {p}" for p in problems), previous=res.output[-4000:])
-        return finish(ns, parsed is not None and not ns.problems and parsed["status"] != "unavailable")
-
-    try:
-        async with timeout(budget.remaining_seconds()):
-            nodes = prepared_plan
-            record_attempt(1, nodes, [])
-            trace("plan/created", attempt=1, plan=plan_to_json(nodes))
-            state.plan.nodes = _plan_record(nodes)
-            if cfg.reasoning_enabled:
-                trace("reasoning/contract", tasks=[{
-                    "id": node.id,
-                    "rationale": node.rationale,
-                    "success_check": node.success_check,
-                    "depends_on": list(node.depends_on),
-                } for node in nodes])
-            state.nodes = {n.id: NodeState(n.id, n.agent, n.question or n.instructions) for n in nodes}
-
-            await run_dag(nodes, run_node, cfg.max_parallel)
-
-            # 3. Build the ledger of conclusions. Verification may repair affected workers,
-            # then rebuild exactly the same ledger before synthesis.
-            def merge() -> tuple[list[NodeState], list[str], str]:
-                done = list(state.nodes.values())
-                artifacts = sorted({a for ns in done for a in ns.artifacts})
-                trace("merge", concluded=[ns.id for ns in done if ns.conclusion],
-                      failed_tasks=[ns.id for ns in done if not ns.ok], artifacts=artifacts)
-                if not any(ns.conclusion for ns in done):
-                    raise PipelineFailure("no task produced any conclusion")
-                blocks = "\n\n".join(conclusion_block(state.nodes[n.id]) for n in nodes)
-                return done, artifacts, blocks
-
-            done, artifacts, blocks = merge()
-
-            if cfg.verification_enabled:
-                node_by_id = {node.id: node for node in nodes}
-                for round_index in range(cfg.max_verification_rounds + 1):
-                    verifier_prompt = ha.system_prompt(hp.VERIFY)
-                    verifier_input = (
-                        "User request:\n" + request
-                        + "\n\nTask contracts:\n" + json.dumps(state.plan.nodes, ensure_ascii=False)
-                        + "\n\nCompleted evidence ledger:\n" + blocks
-                    )
-                    review_result = await run_subagent(verifier_input, verifier_llm, system_prompt=verifier_prompt)
-                    try:
-                        if review_result.stop_reason != "completed":
-                            raise ValueError(f"verifier stopped: {review_result.stop_reason}")
-                        review = parse_verification(review_result.output, set(node_by_id))
-                    except ValueError as error:
-                        review = {"status": "insufficient", "issues": [f"verifier output invalid: {error}"],
-                                  "affected_nodes": [], "confidence": "low"}
-                    review["round"] = round_index
-                    state.verifications.append(review)
-                    trace("verification/reviewed", **review)
-                    if review["status"] != "revise":
-                        break
-                    if not cfg.semantic_repair_enabled or round_index >= cfg.max_verification_rounds:
-                        break
-                    repairable = [node_by_id[node_id] for node_id in review["affected_nodes"]]
-                    if not repairable:
-                        break
-                    for node in repairable:
-                        repair_feedback[node.id] = review["issues"]
-                    # A task computed from a repaired input is stale too: rerun the flagged tasks and
-                    # everything downstream of them, in dependency order (parents outside this set keep
-                    # their results).
-                    rerun = {node.id for node in repairable}
-                    while grown := {n.id for n in nodes if n.id not in rerun and rerun & set(n.depends_on)}:
-                        rerun |= grown
-                    subset = [replace(n, depends_on=tuple(d for d in n.depends_on if d in rerun))
-                              for n in nodes if n.id in rerun]
-                    trace("verification/repair", round=round_index + 1, nodes=[node.id for node in repairable],
-                          rerun=[n.id for n in subset], issues=review["issues"])
-
-                    async def repair_node(local: TaskNode, _parents: list[NodeState]) -> NodeState:
-                        node = node_by_id[local.id]
-                        return await run_node(node, [state.nodes[parent] for parent in node.depends_on])
-
-                    await run_dag(subset, repair_node, cfg.max_parallel)
-                    done, artifacts, blocks = merge()
-
-            # 4. Decision. With `lead`, the lead's own chat continues: it remembers its plan, assumptions
-            #    and why it asked each task, and now receives the conclusions. Without it, a fresh writer.
-            #    5. Output check, <=1 revision, in that same chat.
-            decide = "\n\n".join(p for p in (hp.DECIDE, hp.MULTIPLE_CHOICE if options else "",
-                                             state.input.output_format) if p)
-            if lead is not None:
-                writer, writer_session = lead, lead.session
-                head = decide + "\n\n"
-            else:
-                writer_session = SessionLog()
-                writer = ReactLoopAgent(
-                    session=writer_session,
-                    registry=make_registry(ha.WRITER_TOOLS, None, None) if options else ToolRegistry(),
-                    llm=writer_llm,
-                    system_prompt=ha.system_prompt(decide),
-                    loop_budget=LoopBudget(
-                        max_steps=2,
-                        max_tool_calls=1,
-                        max_tool_errors=1,
-                        max_no_progress_steps=1,
-                        max_context_tokens=getattr(writer_llm, "context_window", None),
-                    ),
-                )
-                head = ("User request:\n" + request
-                        + "\n\nValidated plan:\n" + json.dumps(state.plan.nodes, ensure_ascii=False) + "\n\n")
-            writer.followup(
-                head + "What each task concluded:\n\n" + blocks
-                + (f"\n\nArtifacts: {', '.join(artifacts)}" if artifacts else "")
-                + ("\n\nIndependent verification record:\n"
-                   + json.dumps(state.verifications[-1], ensure_ascii=False)
-                   if state.verifications else "")
-            )
-            # Numbers must come from the conclusions, the tasks' tool results, the evidence, the options or the
-            # supplied reference blocks (profile, blood panel, cohort percentiles). Only a parsed wearable input
-            # counts: its raw daily lines were replaced, so no raw value gets through.
-            reference = task if state.input.data is not None else ""
-            allowed_text = "\n".join((blocks, *(t for ts in tool_texts.values() for t in ts),
-                                      json.dumps(options), reference))
-            reviews = (1,) if not cfg.output_policy else (1, 2)
-            for review in reviews:
-                await writer.kick()
-                answer = final_assistant_output(writer_session)
-                if not answer.strip():
-                    raise PipelineFailure("the decision produced an empty answer")
-                if not cfg.output_policy:
-                    state.answer = answer
-                    trace("output/policy-skipped", reason="disabled by RunConfig")
-                    break
-                # the output contract's own lines (the metric and dates used) are not findings to check
-                stripped = re.sub(r"(?im)^\s*(METRIC|DATE_RANGE)\s*:.*$", "", answer) \
-                    if state.input.output_format else answer
-                for a in artifacts:
-                    stripped = stripped.replace(a, "")
-                numbers = []
-                if bad := unsupported_numbers(stripped, allowed_text):
-                    numbers.append(f"these numbers do not appear in the findings: {', '.join(bad)}")
-                deterministic = deterministic_output_problems(answer, allowed_text)
-                problems = list(dict.fromkeys(numbers + deterministic))
-                state.judges.append({"review": review, "problems": problems})
-                trace("output/checked", review=review, problems=problems)
-                if not problems:
-                    state.answer = answer
-                    break
-                if review == 2:
-                    if problems:
-                        state.withheld = answer
-                        raise PipelineFailure("output check rejected the answer after revision: " + "; ".join(problems))
-                    break
-                writer.followup(hp.REVISE.substitute(problems="\n".join(f"- {p}" for p in problems)))
-
-    except Exception as e:  # noqa: BLE001 - every failure becomes state.failure, never a crash
-        if isinstance(e, TimeoutError):
-            state.failure = f"time budget exhausted ({budget.max_seconds:.0f}s)"
-        elif isinstance(e, PipelineFailure):
-            state.failure = str(e)
-        else:  # e.g. budget exhausted, provider/auth error from the decision
-            state.failure = f"{type(e).__name__}: {e}"
-        for ns in state.nodes.values():  # nodes cut off by the failure
-            if ns.status in ("pending", "running"):
-                ns.status = "failed"
-        trace("failed", reason=state.failure)
-    if state.ok:
-        trace("done", llm_calls=budget.llm_calls, cost=round(budget.cost, 6))

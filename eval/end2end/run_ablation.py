@@ -3,7 +3,7 @@
     python eval/end2end/run_ablation.py
 
 No arguments: edit the settings below (or set the environment variables they read). Each run gets its own
-folder eval/end2end/runs/<timestamp>-<provider>/ with one results file and report per protocol, a repeat of
+folder results/wearableqa/runs/<timestamp>-<provider>/ with one results file and report per protocol, a repeat of
 the reference protocol (the run-to-run noise floor) and comparison.txt. Old results are never touched.
 To resume a stopped run, set ABLATION_RUN_DIR to its folder name and start the script again: finished
 questions are skipped.
@@ -20,11 +20,12 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 ROOT = HERE.parents[1]
+RESULTS = ROOT / "results" / "wearableqa"   # where eval_e2e.py writes --results
 
 # --- settings ------------------------------------------------------------------------------------------------
-PROVIDER = os.environ.get("E2E_PROVIDER", "itera")          # "itera" (IteraCompute) or "local" (llama-server)
+PROVIDER = os.environ.get("E2E_PROVIDER", "local")          # "local" (llama-server on the HPC) or "itera"
 PER_CATEGORY = int(os.environ.get("ABLATION_PER_CATEGORY", "3"))   # questions per category (16 categories)
-PROTOCOLS = ("legacy", "reasoning_only", "verify_only", "full")    # the first is the reference
+PROTOCOLS = ("full", "single", "force_plan", "no_verify")    # the first is the reference
 REPEAT_REFERENCE = True       # run the reference twice: the flips between the two are the noise floor
 WORKERS = int(os.environ.get("ABLATION_WORKERS", "1" if PROVIDER == "local" else "4"))
 TEMPERATURE = os.environ.get("E2E_TEMPERATURE", "0.6")
@@ -50,7 +51,7 @@ def run_protocol(run_dir: str, name: str, protocol: str) -> None:
     done = subprocess.run(command, cwd=ROOT, env=env)
     if done.returncode != 0:
         sys.exit(f"{name} stopped (exit {done.returncode}); fix the cause and rerun with ABLATION_RUN_DIR={run_dir}")
-    rows = [json.loads(line) for line in (HERE / results).read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [json.loads(line) for line in (RESULTS / results).read_text(encoding="utf-8").splitlines() if line.strip()]
     if rows and not any(r.get("llm_calls") for r in rows):   # a setup error, not a model result
         sys.exit(f"{name}: no question reached the model ({rows[0].get('failure')}); fix it, then delete "
                  f"{results} and rerun")
@@ -59,21 +60,21 @@ def run_protocol(run_dir: str, name: str, protocol: str) -> None:
 def main() -> None:
     run_dir = os.environ.get("ABLATION_RUN_DIR") or f"{time.strftime('%Y%m%d-%H%M')}-{PROVIDER}"
     model_description = MODEL or "provider default"
-    print(f"run folder: eval/end2end/runs/{run_dir} | provider {PROVIDER} | {PER_CATEGORY} per category | "
+    print(f"run folder: results/wearableqa/runs/{run_dir} | provider {PROVIDER} | {PER_CATEGORY} per category | "
           f"models {model_description} | temperature {TEMPERATURE}", flush=True)
     runs = [(protocol, protocol) for protocol in PROTOCOLS]
     if REPEAT_REFERENCE:
         runs.insert(1, (f"{PROTOCOLS[0]}_repeat", PROTOCOLS[0]))
     for name, protocol in runs:
         run_protocol(run_dir, name, protocol)
-    folder = HERE / "runs" / run_dir
+    folder = RESULTS / "runs" / run_dir
     files = [str(folder / f"{protocol}.jsonl") for protocol in PROTOCOLS]
     command = [sys.executable, str(HERE / "compare_protocols.py"), *files]
     if REPEAT_REFERENCE:
         command += ["--noise", str(folder / f"{PROTOCOLS[0]}_repeat.jsonl")]
     subprocess.run(command, cwd=ROOT, check=True)
     (folder / f"{PROTOCOLS[0]}_comparison.txt").replace(folder / "comparison.txt")
-    print(f"\ncomparison: eval/end2end/runs/{run_dir}/comparison.txt")
+    print(f"\ncomparison: results/wearableqa/runs/{run_dir}/comparison.txt")
 
 
 if __name__ == "__main__":

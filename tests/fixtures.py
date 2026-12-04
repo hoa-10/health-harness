@@ -48,3 +48,49 @@ def fake_provider():
     """An OpenAI-compatible provider for tests whose HTTP calls are faked: one model id per role."""
     from dsh_py.llm.providers import LlmProvider
     return LlmProvider(name="test", base_url="http://test/v1", api_key="k", models=dict(TEST_MODELS))
+
+
+# --- scripted model replies -------------------------------------------------------------------------------
+
+def reply(text: str):
+    """A model reply with text only (ends the agent's turn)."""
+    from dsh_py.engine.agent.loop import LlmResponse
+    return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+
+def call(name: str, args: dict, call_id: str = "c1"):
+    """A model reply that calls one tool."""
+    import json
+    from dsh_py.engine.agent.loop import LlmResponse
+    return LlmResponse(message={"role": "assistant", "content": [
+        {"type": "tool-call", "id": call_id, "name": name, "arguments": json.dumps(args)}]})
+
+
+def delegate(*tasks: dict, call_id: str = "d1"):
+    """The lead's `delegate` call; each task needs id, agent, question (purpose defaults)."""
+    return call("delegate", {"tasks": [{"purpose": "it answers the request", **t} for t in tasks]}, call_id)
+
+
+PASS = '{"status": "pass", "issues": []}'
+
+
+def role_of(system: str) -> str:
+    """Which agent a request comes from, by its system prompt."""
+    if "You are the lead agent" in system:
+        return "lead"
+    if "You review a proposed answer" in system:
+        return "review"
+    if "You turn finished analysis into a multiple-choice answer" in system:
+        return "answer"
+    return "node"
+
+
+def tool_results(messages: list[dict]) -> list[str]:
+    """The text of every tool result in a request's messages."""
+    out = []
+    for m in messages:
+        if m.get("role") == "tool":
+            content = m.get("content")
+            out.append(content if isinstance(content, str) else
+                       "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict)))
+    return out

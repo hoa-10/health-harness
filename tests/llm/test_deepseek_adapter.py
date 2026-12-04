@@ -166,3 +166,23 @@ def test_provider_data_on_a_tool_call_is_sent_back_unchanged():
         {"type": "tool-call", "id": "c2", "name": "query_metric", "arguments": "{}"}]}])
     calls = wire[0]["tool_calls"]
     assert calls[0]["extra_content"] == sig and "extra_content" not in calls[1]
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_without_an_index_stay_separate():
+    """Gemini streams each parallel call whole and without `index`; they must not merge into one call."""
+    sse_body = (
+        'data: {"choices":[{"delta":{"tool_calls":[{"extra_content":{"google":{"thought_signature":"s"}},'
+        '"function":{"arguments":"{\\"city\\":\\"Paris\\"}","name":"weather"},"id":"c1","type":"function"}]},"index":0}]}\n\n'
+        'data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\\"city\\":\\"Tokyo\\"}","name":"weather"},'
+        '"id":"c2","type":"function"}]},"index":0}]}\n\n'
+        'data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}]}\n\n'
+        'data: [DONE]\n\n'
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=sse_body.encode("utf-8")))
+    async with httpx.AsyncClient(transport=transport) as client:
+        adapter = DeepSeekAdapter(api_key="k", client=client)
+        resp = await adapter.complete(LlmRequest(model="m", messages=[{"role": "user", "content": "hi"}]))
+    calls = [b for b in resp.message["content"] if b["type"] == "tool-call"]
+    assert [(c["id"], json.loads(c["arguments"])["city"]) for c in calls] == [("c1", "Paris"), ("c2", "Tokyo")]
+    assert calls[0]["extra_content"] == {"google": {"thought_signature": "s"}} and "extra_content" not in calls[1]

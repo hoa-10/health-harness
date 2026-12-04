@@ -20,8 +20,8 @@ def _bundle() -> WearableBundle:
 
 
 def test_neutral_harmness_run_uses_an_isolated_result_file():
-    assert BENCHMARK_PROTOCOL == "harmness_neutral_tools_v2"
-    assert OUT.name == "results_neutral_tools.jsonl"
+    assert BENCHMARK_PROTOCOL == "harness_lead_v3"
+    assert OUT.name == "results.jsonl"
 
 
 def test_runtime_environment_can_select_iteracompute(monkeypatch):
@@ -113,15 +113,16 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
 
     async def complete(self, req):
         system = req.messages[0]["content"]
-        if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False):
-            system = json.dumps(req.messages[-1]["content"], ensure_ascii=False)   # the lead's chat, now deciding
         if "You are the lead agent" in system:
-            reply = json.dumps({"tasks": [{"id": "activity", "agent": "activity_agent", "depends_on": [],
-                                            "question": "Answer the request.", "rationale": "it answers it",
-                                            "must_report": ["a supported conclusion"]}]})
-        elif "All tasks of the plan have finished" in system:
-            seen["writer_prompt"] = json.dumps(req.messages, ensure_ascii=False)
+            seen["lead_system"], seen["lead_tools"] = system, [t["name"] for t in req.tools or []]
+            if not any(m.get("role") == "tool" for m in req.messages):
+                return LlmResponse(message={"role": "assistant", "content": [{
+                    "type": "tool-call", "id": "d1", "name": "delegate", "arguments": json.dumps({"tasks": [{
+                        "id": "activity", "agent": "activity_agent", "question": "Answer the request.",
+                        "purpose": "it answers it"}]})}]})
             reply = "Answer: A"
+        elif "You review a proposed answer" in system:
+            reply = '{"status": "pass", "issues": []}'
         else:
             seen["tools"] = [t["name"] for t in req.tools or []]
             seen["system"] = system
@@ -136,6 +137,7 @@ async def test_runner_clock_follows_today_and_offers_query_metric(tmp_path, monk
     result = await runner.run_task(task_text(item, rows), provider=fake_provider(), workspace=tmp_path,
                                    now=datetime(2025, 3, 5, 9, 0), data_window=False, output_format="METRIC: x")
     assert {"query_metric", "compare_ranges", "trend_range"} <= set(seen["tools"])
-    assert "METRIC: x" in seen["writer_prompt"] and "Analysis window" not in seen["prompt"]
+    assert "query_metric" in seen["lead_tools"]                     # the lead can read any date range itself
+    assert "METRIC: x" in seen["lead_system"] and "Analysis window" not in seen["prompt"]
     assert "2025-03-05 09:00" in seen["prompt"] and "steps=" not in seen["prompt"].lower().replace(" ", "")
     assert result.state.choice == "A"

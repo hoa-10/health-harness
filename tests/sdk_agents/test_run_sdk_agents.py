@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from scripts import run_sdk_agents as runner
+from baselines.sdk import run_sdk_agents as runner
 
 
 def test_progress_log_appears_in_terminal_and_append_only_file(monkeypatch, tmp_path, capsys):

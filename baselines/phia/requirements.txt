@@ -1,0 +1,28 @@
+# PHIA baseline (baselines/phia/phia_wearableqa.py). Python >= 3.12: the vendored onetwo uses PEP 695 generics
+# (its metadata says >= 3.10, but it fails to import on 3.10/3.11).
+#   pip install -r baselines/phia/requirements.txt
+# onetwo (DeepMind) itself ships in vendor/onetwo and is put on PYTHONPATH by baselines/phia/run_phia.sh; PHIA's own
+# setup installs it with --no-deps, so only the packages PHIA and onetwo import on this path are listed.
+# the harness (dsh_py, eval_e2e)
+pydantic>=2,<3
+httpx>=0.27
+pyarrow>=15
+# PHIA and onetwo
+pandas
+numpy
+scipy
+jinja2
+pyyaml
+immutabledict
+aenum
+dataclasses-json
+termcolor
+absl-py
+nbformat
+etils[epath]
+pillow
+openai
+tavily-python
+google-generativeai
+# PHA (baselines/pha/pha_wearableqa.py; its code ships in baselines/pha/upstream/personal_health_agent) also needs
+requests

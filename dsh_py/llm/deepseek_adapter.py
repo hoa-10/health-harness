@@ -144,6 +144,7 @@ class DeepSeekAdapter:
                     )
                     return
 
+                next_index, last_call_id = 0, None   # tool-call numbering when the provider omits it
                 async for line in response.aiter_lines():
                     if request.signal and request.signal.is_set():
                         yield FinishEvent(reason="interrupted")
@@ -213,8 +214,17 @@ class DeepSeekAdapter:
                         # Tool call deltas
                         tool_calls = delta.get("tool_calls", [])
                         for tc in tool_calls:
+                            # Gemini sends each call whole and without an index: a new id is a new call
+                            if "index" in tc:
+                                index = tc["index"]
+                            elif tc.get("id") and tc["id"] != last_call_id:
+                                index = next_index
+                            else:
+                                index = max(next_index - 1, 0)
+                            next_index = max(next_index, index + 1)
+                            last_call_id = tc.get("id") or last_call_id
                             yield ToolCallDeltaEvent(
-                                index=tc.get("index", 0),
+                                index=index,
                                 id=tc.get("id"),
                                 name=tc.get("function", {}).get("name") if "function" in tc else None,
                                 arguments=tc.get("function", {}).get("arguments", "") if "function" in tc else "",

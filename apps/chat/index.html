@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HealthHarness Chat</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<style>
+  :root { --navy:#1F3A5F; --blue:#0b5394; --panel:#EEF3FA; --soft:#E3ECF7; --grey:#E9EDF2; --line:#D5DBE3; --txt:#1F2D3D; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#F6F8FB; font-family:Inter, "Segoe UI", Roboto, Arial, sans-serif; color:var(--txt); }
+  header { padding:14px 15%; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; }
+  header h1 { font-size:18px; color:var(--navy); margin:0 auto 0 0; }
+  header label { font-size:13px; color:#5f6b76; }
+  select, input[type=date] { font:inherit; font-size:13px; padding:4px 6px; border:1px solid var(--line); border-radius:6px; }
+  main { width:70%; margin:0 auto; padding:20px 0 120px; }
+  .user { display:flex; justify-content:flex-end; align-items:center; gap:10px; margin:18px 0 12px; }
+  .bubble { background:var(--grey); border-radius:22px; padding:12px 20px; font-size:17px; max-width:75%; }
+  .watch { width:38px; height:38px; border:2px solid var(--navy); border-radius:10px; display:grid; place-items:center; color:var(--navy); font-size:18px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:20px 22px; box-shadow:0 2px 8px rgba(31,58,95,.06); }
+  .card h2 { margin:0 0 10px; font-size:22px; color:var(--navy); display:flex; gap:10px; align-items:center; }
+  .heart { color:var(--blue); font-size:26px; }
+  .md { font-size:15px; line-height:1.6; }
+  .md h3 { margin:0 0 8px; font-size:20px; color:var(--navy); }
+  .md h3::before { content:"\2665  "; color:var(--blue); }
+  .md ul { background:var(--panel); border-radius:12px; padding:10px 14px 10px 32px; margin:10px 0; }
+  .md strong { color:var(--navy); }
+  .md p:last-child { background:var(--soft); border-radius:12px; padding:10px 14px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:start; }
+  .panel { background:var(--panel); border-radius:12px; padding:12px 16px; }
+  .panel h3 { margin:0 0 6px; font-size:15px; color:var(--navy); }
+  .panel ul { margin:0; padding-left:18px; font-size:14px; line-height:1.6; }
+  .short { background:var(--soft); border-radius:12px; padding:10px 14px; font-size:14px; margin-top:12px; }
+  .based { display:inline-block; margin-top:12px; background:#DCE8F6; color:var(--navy); border-radius:999px; padding:6px 14px;
+           font-family:Consolas, "Courier New", monospace; font-size:13px; }
+  .chartbox { height:240px; }
+  .error { color:#b3261e; }
+  .typing { color:#5f6b76; font-style:italic; }
+  form { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:12px 16px; }
+  form div { width:70%; margin:0 auto; display:flex; gap:10px; }
+  form input { flex:1; font:inherit; font-size:15px; padding:10px 14px; border:1px solid var(--line); border-radius:999px; }
+  form button { font:inherit; padding:10px 20px; border:0; border-radius:999px; background:var(--blue); color:#fff; cursor:pointer; }
+  @media (max-width:900px) { main, form div { width:auto; } header { padding:14px 16px; } .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>HealthHarness Chat</h1>
+  <span id="today" style="font-size:13px;color:#5f6b76"></span>
+</header>
+<main id="chat">
+</main>
+<form id="form"><div>
+  <input id="q" placeholder="Ask about your data, e.g. Lately, how stressed have I been?" autocomplete="off">
+  <button>Send</button>
+</div></form>
+
+<script>
+const $ = id => document.getElementById(id);
+const chat = $('chat');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+fetch('/api/users').then(r => r.json()).then(u => { $('today').textContent = `Today: ${u.today}`; });
+
+$('form').onsubmit = e => { e.preventDefault(); send($('q').value.trim()); };
+
+async function send(q) {
+  if (!q) return;
+  $('q').value = '';
+  chat.insertAdjacentHTML('beforeend',
+    `<div class="user"><div class="bubble">${esc(q)}</div><div class="watch">⌚</div></div>`);
+  const slot = document.createElement('div');
+  slot.className = 'card'; slot.innerHTML = '<span class="typing">Measuring your data…</span>';
+  chat.appendChild(slot); slot.scrollIntoView({behavior:'smooth'});
+  try {
+    const res = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({question: q})});
+    const a = await res.json();
+    if (a.error) throw new Error(a.error);
+    render(slot, a);
+  } catch (err) { slot.innerHTML = `<span class="error">${esc(err.message)}</span>`; }
+}
+
+function render(el, a) {
+  const hasChart = (a.series || []).length > 1;
+  el.innerHTML = `
+    <div class="grid" style="grid-template-columns:${hasChart ? '1.1fr 1fr' : '1fr'}">
+      <div><div class="md">${marked.parse(a.markdown || '')}</div>
+        ${a.metric ? `<div class="based">Based on: ${esc(a.metric)} · ${esc(a.start)} to ${esc(a.end)}</div>` : ''}
+      </div>
+      ${hasChart ? '<div class="chartbox"><canvas></canvas></div>' : ''}
+    </div>`;
+  if (!hasChart) return;
+  const labels = a.series.map(p => p[0].slice(5)), vals = a.series.map(p => p[1]);
+  const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+  new Chart(el.querySelector('canvas'), {
+    type: 'line',
+    data: { labels, datasets: [
+      { label: a.metric, data: vals, borderColor: '#0b5394', backgroundColor: '#0b5394', pointRadius: 3, tension: 0 },
+      { label: `average (${mean.toFixed(1)})`, data: vals.map(() => mean), borderColor: '#E07A1F',
+        borderDash: [6, 4], pointRadius: 0 } ] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' },
+      title: { display: true, text: `Daily ${a.metric}, ${a.start} to ${a.end}`, color: '#1F3A5F' } },
+      scales: { x: { ticks: { maxTicksLimit: 6 } } } }
+  });
+}
+</script>
+</body>
+</html>

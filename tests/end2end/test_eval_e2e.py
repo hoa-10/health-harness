@@ -20,19 +20,18 @@ from eval.end2end.eval_e2e import (
 from eval.end2end.run_ablation import controlled_environment
 
 
-@pytest.mark.parametrize("name,reasoning,verification,repair", [
-    ("legacy", False, False, False),
-    ("reasoning_only", True, False, False),
-    ("verify_only", False, True, False),
-    ("verify_repair", False, True, True),
-    ("full", True, True, True),
+@pytest.mark.parametrize("name,delegation,force_plan,verification", [
+    ("full", True, False, True),
+    ("single", False, False, True),
+    ("force_plan", True, True, True),
+    ("no_verify", True, False, False),
 ])
-def test_ablation_protocols_toggle_only_loop_components(name, reasoning, verification, repair):
+def test_ablation_protocols_toggle_only_loop_components(name, delegation, force_plan, verification):
     config = ablation_config(name, max_parallel=2)
 
-    assert (config.reasoning_enabled, config.verification_enabled,
-            config.semantic_repair_enabled) == (reasoning, verification, repair)
-    assert config.max_parallel == 2
+    assert (config.delegation_enabled, config.force_plan, config.verification_enabled) == (
+        delegation, force_plan, verification)
+    assert config.max_parallel == 2 and config.output_policy is False
 
 
 def test_backend_trace_records_actual_successful_fallback_model():

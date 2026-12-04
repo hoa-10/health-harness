@@ -520,3 +520,113 @@ async def test_context_budget_compacts_old_tool_transcript_into_fact_ledger():
     assert "CONTEXT_FACT_LEDGER" in second
     assert "x" * 1000 not in second
     assert len(second) < 2000
+
+
+# --- digests, budget notes, final checks, repeated calls --------------------------------------------------
+
+def _calc_agent(llm, results: list[str], **budget: Any) -> tuple[ReactLoopAgent, SessionLog]:
+    """An agent whose `calculate` tool returns `results` in turn."""
+    session, registry, out = SessionLog(), ToolRegistry(), iter(results)
+
+    async def calc_exec(params: CalculateParams, ctx: ToolRunContext) -> str:
+        return next(out)
+
+    registry.register(define_tool(name="calculate", description="Calculate", parameters=CalculateParams,
+                                  execute=calc_exec))
+    return ReactLoopAgent(session=session, registry=registry, llm=llm, loop_budget=LoopBudget(**budget)), session
+
+
+def _call(expr: str, call_id: str) -> LlmResponse:
+    return LlmResponse(message={"role": "assistant", "content": [{
+        "type": "tool-call", "id": call_id, "name": "calculate", "arguments": json.dumps({"expr": expr})}]})
+
+
+def _say(text: str) -> LlmResponse:
+    return LlmResponse(message={"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+
+def test_a_digest_keeps_the_numbers_of_a_json_result_and_the_conclusions_of_a_delegation():
+    from dsh_py.engine.agent.loop import digest_tool_result
+    big = json.dumps({"metric": "rhr", "summary": {"mean": 61.4, "n": 28}, "days": [{"d": i} for i in range(50)]})
+    assert digest_tool_result("[F2] " + big) == "[F2] metric=rhr; summary.mean=61.4; summary.n=28; days=[50 items]"
+    tasks = "What each task concluded:\n\nTASK a (x): q\nCONCLUSION: up 5%\nEVIDENCE: long text\nNOT DELIVERED: hrv"
+    assert digest_tool_result(tasks) == "TASK a (x): q\nCONCLUSION: up 5%\nNOT DELIVERED: hrv"
+    assert len(digest_tool_result("y" * 5000)) < 410
+
+
+@pytest.mark.asyncio
+async def test_old_results_are_digested_in_place_and_the_recent_ones_stay_whole():
+    seen: list[list[dict[str, Any]]] = []
+    results = [json.dumps({"i": i, "pad": "p" * 1500}) for i in range(5)]
+
+    async def llm(messages, tools, signal):
+        seen.append(messages)
+        n = len(seen)
+        return _call(f"e{n}", f"c{n}") if n <= 5 else _say("done")
+
+    agent, _ = _calc_agent(llm, results, max_steps=8, max_tool_calls=8, max_context_tokens=3000,
+                           compact_at_fraction=0.7)
+    agent.followup("go")
+    await agent.kick()
+    last = seen[-1]
+    tool_texts = [json.dumps(m["content"]) for m in last if m["role"] == "tool"]
+    assert len(tool_texts) == 5                                           # every call keeps its result, in place
+    assert all("digest of an earlier result" in t for t in tool_texts[:2])
+    assert all("digest" not in t and "p" * 1500 in t for t in tool_texts[2:])
+    assert "i=0" in tool_texts[0]                                         # the digest keeps the numbers
+    # once digested, a result stays digested: the prefix sent to the model does not change between steps
+    first_digest_step = next(i for i, msgs in enumerate(seen) if "digest of" in json.dumps(msgs))
+    assert json.dumps(seen[first_digest_step][:3]) == json.dumps(seen[-1][:3])
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_the_budget_it_has_left_after_tool_results():
+    seen = []
+
+    async def llm(messages, tools, signal):
+        seen.append(messages)
+        return _call("1+1", "c1") if len(seen) == 1 else _say("2")
+
+    agent, session = _calc_agent(llm, ["2"], max_steps=4, max_tool_calls=3)
+    agent.followup("add")
+    await agent.kick()
+    assert "[budget left: 2 tool calls, 2 replies that may still call tools]" in json.dumps(seen[1][-1])
+    stored = next(e for e in session.events if e.type == "tool/result").message["content"]
+    assert "budget left" not in json.dumps(stored)                       # model-facing only
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_call_is_answered_without_spending_the_budget():
+    calls = 0
+
+    async def llm(messages, tools, signal):
+        nonlocal calls
+        calls += 1
+        return _call("same", f"c{calls}") if calls <= 3 else _say("done")
+
+    agent, session = _calc_agent(llm, ["r1", "r2", "r3"], max_steps=6, max_tool_calls=1, strict_final=False,
+                                 block_repeated_tool_calls=False)
+    agent.followup("go")
+    await agent.kick()
+    results = [e for e in session.events if e.type == "tool/result"]
+    assert len(results) == 3 and not any(r.message.get("is_error") for r in results)
+
+
+@pytest.mark.asyncio
+async def test_a_final_reply_that_fails_the_check_goes_back_once_then_stands():
+    replies = iter(["no answer line", "still none", "never asked"])
+    seen = []
+
+    async def llm(messages, tools, signal):
+        seen.append(messages)
+        return _say(next(replies))
+
+    def check(text: str) -> list[str]:
+        return [] if "Answer:" in text else ["end with `Answer: <letter>`"]
+
+    agent = ReactLoopAgent(session=SessionLog(), llm=llm, check_final=check, max_final_checks=1)
+    agent.followup("question")
+    await agent.kick()
+    assert len(seen) == 2                                                 # one fix, then the reply stands
+    assert "Your answer was not accepted yet" in json.dumps(seen[1][-1]) and "Answer: <letter>" in json.dumps(seen[1][-1])
+    assert any(getattr(e, "stage", "") == "final/check" for e in agent.session.events)

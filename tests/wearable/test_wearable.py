@@ -109,7 +109,9 @@ def test_model_facing_tool_schemas_do_not_contain_empty_enum_values():
 def test_exposed_tool_descriptions_add_one_compact_usage_hint():
     """Every tool shown to a subagent says when to choose it without bloating context."""
     b = bundle({"RHR": daily(28, lambda i: float(i))})
-    exposed = sorted({name for spec in runner.health_agents.AGENTS.values() for name in spec.tools})
+    from dsh_py.orchestration.agents import AGENTS
+    from dsh_py.orchestration.lead import LEAD_TOOLS
+    exposed = sorted({name for spec in AGENTS.values() for name in spec.tools} | set(LEAD_TOOLS))
     tools = create_wearable_tools(b, exposed)
 
     assert all(tool.description.count("Use when ") == 1 for tool in tools)
@@ -144,25 +146,24 @@ async def test_tools_refuse_metrics_outside_the_permitted_domain():
 
 
 async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monkeypatch):
+    from dsh_py.orchestration.agents import AGENTS
+    from dsh_py.orchestration.lead import LEAD_TOOLS
     text = make_input({"RHR": daily(60, lambda i: 60.0 + (i % 3))})
-    routed: list[str] = []
     seen: dict = {}
-
-    async def classify(task, key, **kw):
-        routed.append(task)
-        return RouteDecision(tier="easy", jev_tier="easy", probabilities={"easy": 1.0})
 
     async def complete(self, req):
         system = req.messages[0]["content"]
-        if "All tasks of the plan have finished" in json.dumps(req.messages[-1]["content"], ensure_ascii=False):
-            system = json.dumps(req.messages[-1]["content"], ensure_ascii=False)   # the lead's chat, now deciding
         if "You are the lead agent" in system:
-            seen["lead_tools"] = req.tools
-            reply = ("ASSUMPTIONS: none\nTASK: heart\nAGENT: cardio_agent\nDEPENDS ON: none\n"
-                     "QUESTION: Measure mean resting heart rate over the window.\nPURPOSE: It answers the request.")
-        elif "All tasks of the plan have finished" in system:
-            seen["writer_system"] = system
+            seen["lead_tools"] = [t["name"] for t in req.tools or []]
+            seen["lead_user"] = json.dumps(req.messages[1]["content"])
+            if not any(m.get("role") == "tool" for m in req.messages):
+                return LlmResponse(message={"role": "assistant", "content": [{
+                    "type": "tool-call", "id": "d1", "name": "delegate", "arguments": json.dumps({"tasks": [{
+                        "id": "heart", "agent": "cardio_agent", "purpose": "It answers the request.",
+                        "question": "Measure mean resting heart rate over the window."}]})}]})
             reply = "Mean RHR is 61.\nAnswer: A"
+        elif "You review a proposed answer" in system:
+            reply = '{"status": "pass", "issues": []}'
         else:
             seen["tools"] = [t["name"] for t in req.tools or []]
             seen["user"] = json.dumps(req.messages[-1]["content"])
@@ -172,11 +173,11 @@ async def test_runner_lead_sees_compact_data_and_extracts_choice(tmp_path, monke
     monkeypatch.setattr(DeepSeekAdapter, "complete", complete)
     result = await runner.run_task(text, provider=fake_provider(), workspace=tmp_path,
                                    config=runner.RunConfig(output_policy=False))
-    assert routed == []  # no external routing call
-    assert not seen["lead_tools"]                      # the lead only plans
-    assert "RHR=" not in seen["user"] and "Daily records from" in seen["user"]
-    assert seen["tools"] == list(runner.health_agents.AGENTS["cardio_agent"].tools)
-    assert "Answer:" in seen["writer_system"]
+    assert seen["lead_tools"] == [*LEAD_TOOLS, "delegate"]          # the lead works with tools and delegates
+    for user in (seen["lead_user"], seen["user"]):                  # both see the data description, not raw days
+        assert "RHR=" not in user and "Daily records from" in user
+    assert "=== OPTIONS" in seen["user"]                            # workers see the answer options too
+    assert seen["tools"] == list(AGENTS["cardio_agent"].tools)
     assert result.state.choice == "A" and result.state.input.data.end == END
 
 
@@ -245,7 +246,13 @@ def test_deviation_runs_reports_days_and_runs_outside_a_band_the_agent_defines()
     window = b.window("rhr")
     assert big["start"] == str(window[15][0]) and big["back_inside_on"] == str(window[18][0])
     assert big["days_peak_to_back"] == 2                          # peak on day 16, back inside on day 18
+    assert big["settled_on"] == str(window[18][0]) and big["days_peak_to_settled"] == 2
     assert "label" not in json.dumps(res) and "description" not in res
+    # grazing the band edge is back inside, but never two days near the center: not settled
+    graze = vals[:15] + [130, 131, 103, 130, 103, 130, 103, 130, 103, 130, 103, 130, 103]
+    g = an.deviation_runs(parse_wearable_input(make_input({"RHR": daily(28, lambda i: graze[i])})), "rhr",
+                          reference="first_half", center="median", spread="nmad", k=3, evaluate="second_half")
+    assert g["runs"][0]["back_inside_on"] is not None and g["runs"][0]["settled_on"] is None
 
 
 def test_trajectory_profile_gives_numbers_not_a_shape_name():
