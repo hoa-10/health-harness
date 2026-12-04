@@ -1,6 +1,28 @@
-# HealthHarness
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="HealthHarness logo" width="96">
+</p>
 
-**A tool-grounded agent harness for question answering over personal wearable and sensor data.**
+<h1 align="center">HealthHarness</h1>
+
+<p align="center">
+  <b>A tool-grounded multi-agent harness for question answering over personal wearable and sensor data</b>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11%2B-1F3A5F" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/WearableQA-77.2%25-0b5394" alt="WearableQA 77.2%">
+  <img src="https://img.shields.io/badge/Vague--QA%20ALL-86.7%25-0b5394" alt="Vague-QA ALL 86.7%">
+  <img src="https://img.shields.io/badge/paper-under%20review-lightgrey" alt="Paper under review">
+</p>
+
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#chat-demo">Chat demo</a>
+</p>
+
+---
 
 HealthHarness answers questions such as *"Has my resting heart rate changed this month?"* from a person's own
 wearable records. Instead of letting a language model read and reason over long numeric series directly, an
@@ -62,12 +84,6 @@ All agent systems use the same open model, **Qwen3.8-27B** with thinking disable
   against 42.5% reported for the same model with chain-of-thought prompting.
 - The largest gains are on questions that require exact computation, such as counting days outside a usual
   range or estimating recovery times.
-
-<p align="center">
-  <img src="docs/assets/wearableqa_categories.png" alt="WearableQA accuracy by category" width="48%">
-  &nbsp;
-  <img src="docs/assets/vague_qa_results.png" alt="Vague-QA results" width="46%">
-</p>
 
 ### Example answer
 
@@ -138,8 +154,9 @@ served by llama.cpp or vLLM), `deepseek`, `openrouter`, `google`.
 
 ### Chat demo
 
-`apps/chat` is a minimal web chat over the daily records of one Vague-QA user. A DeepSeek model reads the data
-only through a numbers-only tool and replies in natural language, with a chart of the metric it used.
+`apps/chat` is a minimal web chat over the daily records of one Vague-QA user. Every question goes through the
+full harness with a DeepSeek model: the orchestrator plans, the specialists measure, and the page shows the
+natural-language answer, a chart of the metric it is based on, and a panel listing the plan and tool calls.
 
 ```bash
 export DEEPSEEK_API_KEY=...

@@ -1,113 +1,106 @@
-"""HealthHarness chat demo: ask questions about a Vague-QA user's daily wearable records.
+"""HealthHarness chat demo: questions about one Vague-QA user's daily wearable records, answered by the harness.
 
     .venv/Scripts/python apps/chat/server.py          # then open http://127.0.0.1:8765
 
-Needs DEEPSEEK_API_KEY (environment or the repo's .env). DEEPSEEK_MODEL defaults to deepseek-chat.
-The model reads the data only through one numbers-only tool (query_metric) and returns a structured answer
-that names the metric and period it used; the page then draws that metric's daily values.
+Every question goes through the full HealthHarness run (dsh_py.runner.run_task): the lead/orchestrator reads a
+description of the records, measures with the numbers-only tools and delegates tasks to specialist agents, and the
+answer is checked before it is returned. The page shows the answer, the metric and period it is based on, a chart
+of that metric, and how the answer was made (the plan, the specialists and the tool calls).
+
+Needs DEEPSEEK_API_KEY (environment or the repo's .env); DEEPSEEK_MODEL defaults to deepseek-chat here.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-from datetime import date
+import sys
+from datetime import date, datetime, time as dtime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pandas as pd
-from openai import OpenAI
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
 
-# ---- environment: read KEY=VALUE lines of the repo .env without overriding the real environment
+# ---- environment: the repo .env fills in what the environment does not set
 for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines() if (ROOT / ".env").exists() else []:
     if "=" in line and not line.lstrip().startswith("#"):
         k, v = line.split("=", 1)
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+os.environ.setdefault("DEEPSEEK_MODEL", "deepseek-chat")
 
-client = OpenAI(api_key=os.environ.get("DEEPSEEK_API_KEY", ""), base_url="https://api.deepseek.com")
-MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+from dsh_py.llm.providers import deepseek  # noqa: E402
+from dsh_py.runner import run_task  # noqa: E402
+from dsh_py.wearable import METRICS  # noqa: E402
+import dsh_py.orchestration.lead as lead  # noqa: E402
 
-# ---- data: Vague-QA users and their daily records
+# Questions about any calendar period: the lead also gets the two date-range tools, as in the Vague-QA runs.
+lead.LEAD_TOOLS = (*lead.LEAD_TOOLS[:3], "compare_ranges", "trend_range", *lead.LEAD_TOOLS[3:])
+
+# ---- data: one fixed Vague-QA user and reference date
+USER, TODAY = 1, "2025-01-31"
 DAILY = pd.read_parquet(ROOT / "data" / "wearable_users" / "daily.parquet")
 DAILY["date"] = pd.to_datetime(DAILY["date"]).dt.date
-METRICS = [c for c in DAILY.columns if c not in ("user_id", "date")]
-USER, TODAY = 1, "2025-01-31"     # one fixed Vague-QA user and reference date for the demo
+ROWS = DAILY[(DAILY.user_id == USER) & (DAILY.date <= date.fromisoformat(TODAY))].sort_values("date")
+WORKSPACE = ROOT / "results" / "chat_work"
+PROVIDER = deepseek()
+
+OUTPUT_FORMAT = (
+    "Answer in natural language, in the language of the question, the way a knowledgeable friend would explain "
+    "it: answer the question first, then say what the numbers mean for this person. Use Markdown (bold for key "
+    "numbers, a short list when comparing periods) only where it helps, and mention the dates the numbers refer "
+    "to. Do not give medical diagnoses.\n"
+    "End your reply with these two lines:\n"
+    "METRIC: <the metric id your answer is computed from, e.g. steps>\n"
+    "DATE_RANGE: <YYYY-MM-DD> to <YYYY-MM-DD>"
+)
+_METRIC = re.compile(r"(?im)^\s*\**METRIC\**\s*:\s*\**\s*([A-Za-z_]+)\s*\**\s*$")
+_RANGE = re.compile(r"(?im)^\s*\**DATE_RANGE\**\s*:\s*(\d{4}-\d{2}-\d{2})\s*(?:to|-|–)\s*(\d{4}-\d{2}-\d{2})")
 
 
-def series(user: int, metric: str, start: date, end: date) -> list[tuple[str, float]]:
-    rows = DAILY[(DAILY.user_id == user) & (DAILY.date >= start) & (DAILY.date <= end)][["date", metric]].dropna()
+def task_text(question: str) -> str:
+    """The question as harness input: the daily records in the WearableQA row format (the runner serves them
+    through the tools, never in the prompt), then the question."""
+    lines = []
+    for r in ROWS.to_dict("records"):
+        pairs = [f"{METRICS[m].display}={r[m]:g}" for m in METRICS if m in r and pd.notna(r[m])]
+        if pairs:
+            lines.append(f"{r['date']}: " + ", ".join(pairs))
+    return "=== SENSOR DATA ===\n" + "\n".join(lines) + f"\n\n=== QUESTION ===\n{question}\n"
+
+
+def series(metric: str, start: str, end: str) -> list[tuple[str, float]]:
+    s, e = date.fromisoformat(start), date.fromisoformat(end)
+    rows = ROWS[(ROWS.date >= s) & (ROWS.date <= e)][["date", metric]].dropna()
     return [(str(d), float(v)) for d, v in rows.itertuples(index=False)]
 
 
-def query_metric(user: int, metric: str, start_date: str, end_date: str, operation: str = "summary") -> dict:
-    """Numbers only: daily values or summary statistics of one metric over an inclusive date range."""
-    if metric not in METRICS:
-        return {"error": f"unknown metric {metric!r}; use one of {METRICS}"}
-    s = series(user, metric, date.fromisoformat(start_date), date.fromisoformat(end_date))
-    vals = pd.Series([v for _, v in s], dtype=float)
-    out = {"metric": metric, "start": start_date, "end": end_date, "days_recorded": len(s),
-           "days_in_range": (date.fromisoformat(end_date) - date.fromisoformat(start_date)).days + 1}
-    if operation == "values":
-        out["values"] = [{"date": d, "value": v} for d, v in s]
-    elif len(vals):
-        out.update(mean=round(float(vals.mean()), 2), median=round(float(vals.median()), 2),
-                   min=float(vals.min()), max=float(vals.max()))
+def how(state) -> dict:
+    """How the answer was made: the plan and, per agent, its tool calls."""
+    agents = []
+    for node in state.nodes.values():
+        calls = [{"tool": st["call"], "args": st.get("args", "")} for st in node.trace if "call" in st]
+        agents.append({"agent": node.agent, "task": (node.question or "")[:400], "calls": calls})
+    plan = [{"id": n["id"], "agent": n["agent"]} for n in state.plan.nodes] if state.plan.nodes else []
+    return {"mode": state.mode, "plan": plan, "agents": agents, "llm_calls": state.budget.llm_calls}
+
+
+def ask(question: str) -> dict:
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    res = asyncio.run(run_task(task_text(question), provider=PROVIDER, workspace=WORKSPACE,
+                               now=datetime.combine(date.fromisoformat(TODAY), dtime(9, 0)), data_window=False,
+                               output_format=OUTPUT_FORMAT))
+    s = res.state
+    text = s.answer or (f"(no answer: {s.failure})" if s.failure else "(no answer)")
+    out = {"markdown": _RANGE.sub("", _METRIC.sub("", text)).strip(), "how": how(s)}
+    m, r = _METRIC.findall(text), _RANGE.findall(text)
+    if m and r and m[-1] in METRICS:
+        out.update(metric=m[-1], start=r[-1][0], end=r[-1][1], series=series(m[-1], *r[-1]))
     return out
-
-
-TOOL = {"type": "function", "function": {
-    "name": "query_metric",
-    "description": "Read one metric of the user over an inclusive date range. operation 'summary' returns mean, "
-                   "median, min, max and the number of recorded days; 'values' returns the daily values.",
-    "parameters": {"type": "object", "required": ["metric", "start_date", "end_date"], "properties": {
-        "metric": {"type": "string", "enum": METRICS},
-        "start_date": {"type": "string", "description": "YYYY-MM-DD"},
-        "end_date": {"type": "string", "description": "YYYY-MM-DD"},
-        "operation": {"type": "string", "enum": ["summary", "values"]}}}}}
-
-SYSTEM = """You are a friendly assistant that answers a person's questions about their own wearable records.
-Today is {today}. Available metrics: {metrics}. Records run from {first} to {last}.
-Resolve vague time expressions ("lately", "this month") to exact dates, read the data with the query_metric tool,
-and take every number from a tool result. When useful, compare the asked period with a shorter and a longer one.
-
-Reply the way a knowledgeable friend would talk, in the language of the question: answer the question first,
-then explain what the numbers mean for this person, in your own words. There is no fixed template: choose
-whatever form suits the question (a few sentences, a short list, a comparison), and vary your wording.
-You may use Markdown, for example **bold** for the key numbers or a short list when you compare several
-periods, but only where it helps. Mention the dates the numbers refer to. Do not give medical diagnoses.
-After the answer, on the very last line, write exactly:
-BASED_ON: <metric id> | <start YYYY-MM-DD> | <end YYYY-MM-DD>
-naming the metric and period your main answer is computed from."""
-
-
-def ask(user: int, question: str, today: str) -> dict:
-    rec = DAILY[DAILY.user_id == user]
-    msgs = [{"role": "system", "content": SYSTEM.format(today=today, metrics=", ".join(METRICS),
-                                                        first=rec.date.min(), last=rec.date.max())},
-            {"role": "user", "content": question}]
-    for _ in range(8):                                   # tool loop
-        r = client.chat.completions.create(model=MODEL, messages=msgs, tools=[TOOL], temperature=0.7)
-        m = r.choices[0].message
-        if not m.tool_calls:
-            text = (m.content or "").strip()
-            out = {"markdown": text}
-            hit = re.search(r"BASED_ON:\s*([\w_]+)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*(\d{4}-\d{2}-\d{2})\s*$", text)
-            if hit:
-                out["markdown"] = text[:hit.start()].rstrip()
-                metric, start, end = hit.groups()
-                if metric in METRICS:
-                    out.update(metric=metric, start=start, end=end,
-                               series=series(user, metric, date.fromisoformat(start), date.fromisoformat(end)))
-            return out
-        msgs.append(m.model_dump(exclude_none=True))
-        for c in m.tool_calls:
-            args = json.loads(c.function.arguments or "{}")
-            res = query_metric(user, **args) if c.function.name == "query_metric" else {"error": "unknown tool"}
-            msgs.append({"role": "tool", "tool_call_id": c.id, "content": json.dumps(res, default=str)})
-    return {"markdown": "The assistant did not finish within its step limit."}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,8 +117,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b"{}", "application/json")
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         try:
-            out = ask(USER, str(req["question"]), TODAY)
-            self._send(200, json.dumps(out, ensure_ascii=False).encode(), "application/json")
+            out = ask(str(req["question"]))
+            print(f"[ask] {req['question']!r}: mode={out['how']['mode']} plan={out['how']['plan']} "
+                  f"llm_calls={out['how']['llm_calls']}", flush=True)
+            self._send(200, json.dumps(out, ensure_ascii=False, default=str).encode(), "application/json")
         except Exception as e:  # noqa: BLE001 - shown in the page
             self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}).encode(), "application/json")
 
@@ -137,5 +132,5 @@ if __name__ == "__main__":
     if not os.environ.get("DEEPSEEK_API_KEY"):
         print("warning: DEEPSEEK_API_KEY is not set (add it to the environment or to .env)")
     port = int(os.environ.get("CHAT_PORT", "8765"))
-    print(f"HealthHarness chat on http://127.0.0.1:{port}")
+    print(f"HealthHarness chat on http://127.0.0.1:{port}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

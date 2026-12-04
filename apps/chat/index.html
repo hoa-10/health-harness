@@ -37,6 +37,12 @@
   .chartbox { height:240px; }
   .error { color:#b3261e; }
   .typing { color:#5f6b76; font-style:italic; }
+  .how { margin-top:14px; border-top:1px solid var(--line); padding-top:10px; font-size:13px; color:#3d4a57; }
+  .how summary { cursor:pointer; color:var(--navy); font-weight:600; }
+  .how ul { margin:8px 0 0; padding-left:18px; line-height:1.5; }
+  .how li { margin-bottom:8px; }
+  .how .task { color:#5f6b76; margin:2px 0; }
+  .how code { background:var(--panel); border-radius:6px; padding:1px 6px; margin-right:4px; font-size:12px; }
   form { position:fixed; left:0; right:0; bottom:0; background:#fff; border-top:1px solid var(--line); padding:12px 16px; }
   form div { width:70%; margin:0 auto; display:flex; gap:10px; }
   form input { flex:1; font:inherit; font-size:15px; padding:10px 14px; border:1px solid var(--line); border-radius:999px; }
@@ -70,7 +76,7 @@ async function send(q) {
   chat.insertAdjacentHTML('beforeend',
     `<div class="user"><div class="bubble">${esc(q)}</div><div class="watch">⌚</div></div>`);
   const slot = document.createElement('div');
-  slot.className = 'card'; slot.innerHTML = '<span class="typing">Measuring your data…</span>';
+  slot.className = 'card'; slot.innerHTML = '<span class="typing">HealthHarness is planning and measuring your data… (this can take a minute)</span>';
   chat.appendChild(slot); slot.scrollIntoView({behavior:'smooth'});
   try {
     const res = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -81,6 +87,18 @@ async function send(q) {
   } catch (err) { slot.innerHTML = `<span class="error">${esc(err.message)}</span>`; }
 }
 
+function howHtml(h) {
+  if (!h) return '';
+  const agents = (h.agents || []).map(g => `
+    <li><b>${esc(g.agent.replace('_agent', ''))}</b>${g.agent === 'lead' ? ' (orchestrator)' : ''}
+      ${g.agent !== 'lead' && g.task ? `<div class="task">${esc(g.task)}</div>` : ''}
+      <div class="calls">${(g.calls || []).map(c => `<code title="${esc(c.args)}">${esc(c.tool)}</code>`).join(' ') || '<i>no tool calls</i>'}</div>
+    </li>`).join('');
+  const plan = (h.plan || []).length ? h.plan.map(p => esc(p.agent.replace('_agent', ''))).join(', ') : 'no delegation';
+  return `<details class="how"><summary>How this answer was made · specialists: ${plan} · ${h.llm_calls} model calls</summary>
+    <ul>${agents}</ul></details>`;
+}
+
 function render(el, a) {
   const hasChart = (a.series || []).length > 1;
   el.innerHTML = `
@@ -89,7 +107,8 @@ function render(el, a) {
         ${a.metric ? `<div class="based">Based on: ${esc(a.metric)} · ${esc(a.start)} to ${esc(a.end)}</div>` : ''}
       </div>
       ${hasChart ? '<div class="chartbox"><canvas></canvas></div>' : ''}
-    </div>`;
+    </div>
+    ${howHtml(a.how)}`;
   if (!hasChart) return;
   const labels = a.series.map(p => p[0].slice(5)), vals = a.series.map(p => p[1]);
   const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
