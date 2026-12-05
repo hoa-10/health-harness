@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from dsh_py.llm.base import LlmRequest  # noqa: E402
 from dsh_py.llm.deepseek_adapter import DeepSeekAdapter  # noqa: E402
+from dsh_py.orchestration.lead import LEAD_MEASURE_TOOLS  # noqa: E402
 from dsh_py.orchestration.planned import RunConfig  # noqa: E402
 from dsh_py.wearable.tools import SURVEY_TOOLS  # noqa: E402
 from dsh_py.runner import provider_by_name, run_task  # noqa: E402
@@ -156,7 +157,7 @@ async def server_up(provider) -> bool:
 SURVEY = SURVEY_TOOLS
 PROTOCOLS = {   # name -> (delegation, force_plan, verification, lead tools; None = the default lead tools)
     "full": (True, False, True, None),         # the lead delegates when it judges it needs to; final review
-    "single": (False, False, True, None),      # the lead alone with its tools (single-agent baseline)
+    "single": (False, False, True, LEAD_MEASURE_TOOLS),  # the lead alone, measuring itself (single-agent ablation)
     "force_plan": (True, True, True, None),    # the lead must delegate before answering (always-plan)
     "no_verify": (True, False, False, None),   # as full, without the final review
     # survey-tool lead: four survey tools only; specialists keep their own tools

@@ -32,9 +32,11 @@ from dsh_py.sensor import SENSOR_LEAD_TOOLS, is_sensor
 from dsh_py.state import NodeState, RunState
 from dsh_py.wearable.data import mentioned_metrics
 
-# The lead's own tools: two one-call surveys, a reader for any date range, days away from a usual level (the
-# question's own band), and Python for anything else.
-LEAD_TOOLS = ("analyze_metric", "analyze_relationship", "query_metric", "deviation_runs", "run_python")
+# The orchestrator has no measurement tools: it reads the request and a description of the records, plans the
+# tasks and delegates them; the specialists measure. LEAD_MEASURE_TOOLS is only for the single-agent ablation, in
+# which the lead measures itself (two one-call surveys, a date-range reader, days away from a usual level, Python).
+LEAD_TOOLS: tuple[str, ...] = ()
+LEAD_MEASURE_TOOLS = ("analyze_metric", "analyze_relationship", "query_metric", "deviation_runs", "run_python")
 LEAD_BUDGET = LoopBudget(max_steps=12, max_tool_calls=12, max_tool_errors=4, max_no_progress_steps=3,
                          block_repeated_tool_calls=False)
 REVIEW_EVIDENCE_CHARS = 24000   # the latest evidence the reviewer sees
@@ -112,8 +114,9 @@ class Lead:
         self._lock = threading.Lock()
         # minute-level label records get their own tools and workers; everything else is the wearable setup
         self.kind = "sensor" if is_sensor(state.input.data) else "wearable"
-        lead_tools = SENSOR_LEAD_TOOLS if self.kind == "sensor" else \
-            LEAD_TOOLS if config.lead_tools is None else config.lead_tools
+        lead_tools = LEAD_TOOLS if config.lead_tools is None else config.lead_tools
+        if self.kind == "sensor" and lead_tools:   # a measuring lead on label records uses the label tools
+            lead_tools = SENSOR_LEAD_TOOLS
         registry = ToolRegistry()
         base = make_registry(lead_tools, "lead", None)
         for name in lead_tools:

@@ -11,13 +11,14 @@ import pytest
 from dsh_py import prompts as hp
 from dsh_py.llm import DeepSeekAdapter
 from dsh_py.orchestration import agents as ha
-from dsh_py.orchestration.lead import LEAD_TOOLS, parse_review
+from dsh_py.orchestration.lead import LEAD_MEASURE_TOOLS, LEAD_TOOLS, parse_review
 from dsh_py.orchestration.planned import RunConfig
 from dsh_py.runner import run_task
 from dsh_py.wearable.tools import WEARABLE_TOOLS
 from tests.fixtures import PASS, call, daily, delegate, fake_provider, make_input, reply, role_of, tool_results
 
-NO_REVIEW = RunConfig(verification_enabled=False)
+MEASURING = RunConfig(lead_tools=LEAD_MEASURE_TOOLS)            # single-agent ablation: the lead measures itself
+NO_REVIEW = RunConfig(verification_enabled=False, lead_tools=LEAD_MEASURE_TOOLS)
 
 
 def _input() -> str:
@@ -60,10 +61,10 @@ async def test_the_lead_surveys_with_its_own_tools_and_answers_without_delegatin
         assert role == "review"
         return reply(PASS)
 
-    result, seen = await _run(monkeypatch, tmp_path, script)
+    result, seen = await _run(monkeypatch, tmp_path, script, MEASURING)
     state = result.state
     assert [role for role, _ in seen] == ["lead", "lead", "review"]
-    assert [t["name"] for t in seen[0][1].tools] == [*LEAD_TOOLS, "delegate"]
+    assert [t["name"] for t in seen[0][1].tools] == [*LEAD_MEASURE_TOOLS, "delegate"]
     assert state.choice == "A" and state.ok and state.mode == "DIRECT" and state.plan.nodes == []
     assert list(state.findings) == ["F1"] and '"summary"' in state.findings["F1"]
     assert tool_results(seen[1][1].messages)[0].startswith("[F1] ")         # the lead can refer to it by tag
@@ -183,8 +184,16 @@ async def test_force_plan_makes_the_lead_delegate_before_it_answers(tmp_path, mo
 @pytest.mark.asyncio
 async def test_without_delegation_the_lead_works_alone(tmp_path, monkeypatch):
     result, seen = await _run(monkeypatch, tmp_path, lambda role, req, seen: reply("Answer: A"),
-                              RunConfig(delegation_enabled=False, verification_enabled=False))
-    assert [t["name"] for t in seen[0][1].tools] == list(LEAD_TOOLS) and result.state.choice == "A"
+                              RunConfig(delegation_enabled=False, verification_enabled=False,
+                                        lead_tools=LEAD_MEASURE_TOOLS))
+    assert [t["name"] for t in seen[0][1].tools] == list(LEAD_MEASURE_TOOLS) and result.state.choice == "A"
+
+
+@pytest.mark.asyncio
+async def test_by_default_the_orchestrator_has_no_tools_and_only_delegates(tmp_path, monkeypatch):
+    result, seen = await _run(monkeypatch, tmp_path, lambda role, req, seen: reply("Answer: A"),
+                              RunConfig(verification_enabled=False))
+    assert LEAD_TOOLS == () and [t["name"] for t in seen[0][1].tools] == ["delegate"]
 
 
 @pytest.mark.asyncio

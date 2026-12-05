@@ -49,7 +49,7 @@ class RunConfig:
     delegation_enabled: bool = True   # False: the lead works alone (single-agent ablation)
     force_plan: bool = False          # True: the lead must delegate before it answers (always-plan ablation)
     verification_enabled: bool = True  # an independent review of the final answer, at most one revision
-    lead_tools: tuple[str, ...] | None = None  # the wearable lead's own tools; None = lead.LEAD_TOOLS
+    lead_tools: tuple[str, ...] | None = None  # the lead's own tools; None = lead.LEAD_TOOLS (none: plan and delegate)
     # Per-response caps for roles whose replies are short. Missing roles keep the provider's own cap.
     role_output_tokens: dict[str, int] = field(default_factory=lambda: {
         "easy": 512,

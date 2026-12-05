@@ -453,7 +453,9 @@ async def test_run_python_really_executes_on_the_users_data(tmp_path, monkeypatc
         return _text("Mean RHR 60.0 bpm.\nAnswer: A")
 
     monkeypatch.setattr(DeepSeekAdapter, "complete", fake_complete)
-    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=NO_REVIEW)
+    from dsh_py.orchestration.lead import LEAD_MEASURE_TOOLS
+    config = RunConfig(output_policy=False, verification_enabled=False, lead_tools=LEAD_MEASURE_TOOLS)
+    result = await runner.run_task(_mc_task(), provider=fake_provider(), workspace=tmp_path, config=config)
     output = next(t["result"] for t in result.state.nodes["lead"].trace if "result" in t)
     assert '"exit_code": 0' in output and "60.0" in output
 

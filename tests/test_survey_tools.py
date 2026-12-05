@@ -52,4 +52,5 @@ def test_survey_protocols():
     assert ablation_config("survey").lead_tools == SURVEY_TOOLS
     assert ablation_config("survey_plan").force_plan
     assert "survey_shape" not in ablation_config("survey_no_shape").lead_tools
-    assert ablation_config("single").lead_tools is None
+    from dsh_py.orchestration.lead import LEAD_MEASURE_TOOLS
+    assert ablation_config("single").lead_tools == LEAD_MEASURE_TOOLS
