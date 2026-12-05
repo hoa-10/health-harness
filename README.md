@@ -158,6 +158,8 @@ served by llama.cpp or vLLM), `deepseek`, `openrouter`, `google`.
 full harness with a DeepSeek model: the orchestrator plans, the specialists measure, and the page shows the
 natural-language answer, a chart of the metric it is based on, and a panel listing the plan and tool calls.
 
+▶ **[Watch the demo video](docs/assets/demo.mp4)**
+
 ```bash
 export DEEPSEEK_API_KEY=...
 .venv/Scripts/python apps/chat/server.py     # then open http://127.0.0.1:8765

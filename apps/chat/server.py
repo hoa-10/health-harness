@@ -2,8 +2,9 @@
 
     .venv/Scripts/python apps/chat/server.py          # then open http://127.0.0.1:8765
 
-Every question goes through the full HealthHarness run (dsh_py.runner.run_task): the lead/orchestrator reads a
-description of the records, measures with the numbers-only tools and delegates tasks to specialist agents, and the
+Every question goes through the full HealthHarness run (dsh_py.runner.run_task): the orchestrator reads a
+description of the records and the question, plans tasks and delegates them to specialist agents, which measure
+with the numbers-only tools, and the
 answer is checked before it is returned. The page shows the answer, the metric and period it is based on, a chart
 of that metric, and how the answer was made (the plan, the specialists and the tool calls).
 
@@ -36,10 +37,10 @@ os.environ.setdefault("DEEPSEEK_MODEL", "deepseek-chat")
 from dsh_py.llm.providers import deepseek  # noqa: E402
 from dsh_py.runner import run_task  # noqa: E402
 from dsh_py.wearable import METRICS  # noqa: E402
-import dsh_py.orchestration.lead as lead  # noqa: E402
+from dsh_py.orchestration.planned import RunConfig  # noqa: E402
 
-# Questions about any calendar period: the lead also gets the two date-range tools, as in the Vague-QA runs.
-lead.LEAD_TOOLS = (*lead.LEAD_TOOLS[:3], "compare_ranges", "trend_range", *lead.LEAD_TOOLS[3:])
+# As in the paper: the orchestrator has no measurement tools, it plans and must delegate; specialists measure.
+CONFIG = RunConfig(lead_tools=(), force_plan=True)
 
 # ---- data: one fixed Vague-QA user and reference date
 USER, TODAY = 1, "2025-01-31"
@@ -92,7 +93,7 @@ def how(state) -> dict:
 def ask(question: str) -> dict:
     WORKSPACE.mkdir(parents=True, exist_ok=True)
     res = asyncio.run(run_task(task_text(question), provider=PROVIDER, workspace=WORKSPACE,
-                               now=datetime.combine(date.fromisoformat(TODAY), dtime(9, 0)), data_window=False,
+                               now=datetime.combine(date.fromisoformat(TODAY), dtime(9, 0)), data_window=False, config=CONFIG,
                                output_format=OUTPUT_FORMAT))
     s = res.state
     text = s.answer or (f"(no answer: {s.failure})" if s.failure else "(no answer)")
