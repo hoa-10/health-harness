@@ -25,6 +25,7 @@ COLUMNS: dict[str, tuple[str, str]] = {
     "rmssd": ("ms", "heart-rate variability (RMSSD) of the 5 minutes ending here, only while still"),
     "sdnn": ("ms", "heart-rate variability (SDNN) of the 5 minutes ending here, only while still"),
     "stress_si": ("index", "Baevsky stress index of the 5 minutes ending here, only while still; higher = more tense"),
+    "hrv_minutes": ("min", "clean, still minutes behind the HRV and stress values (of the last 5)"),
     "mets": ("MET", "energy intensity estimated from heart rate"),
     "kcal": ("kcal", "energy used in the minute, estimated from heart rate"),
     "enmo": ("mg", "movement intensity"),

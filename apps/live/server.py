@@ -207,23 +207,13 @@ class Recorder:
 
 # --- chat ---------------------------------------------------------------------
 
-OUTPUT_FORMAT = """The user reads your reply on a phone, in a chat. Write it as free text in Markdown, in the language of the question:
-- first one or two sentences that answer the question, with the key figures in **bold**;
-- then, only when it helps, one short section with a `###` heading and at most 3 one-sentence bullets: what was measured and when, what it means for this person, what is missing or uncertain;
-- judge HRV, the stress index or a heart rate (normal, good, relaxed, tense, low, high) only against this person's own records of other days, and name that comparison;
-- call each period by its recorded activity, and do not explain a value by something that was not recorded;
-- round heart rates to whole numbers and other values to one decimal;
-- at most 120 words in total: keep only what answers the question, leave the other measurements out. Steps, sleep, blood pressure and oxygen are not measured: never give a value for them;
-- everyday words: name the measure, never a column id or tool name. No tables, no diagnosis, no invented advice.
-If the records cannot answer the question, say so and say what is missing.
-End with these two lines, which the app turns into a chart and removes from the text:
-CHART: <one or two column ids your answer is based on, comma-separated, e.g. hr_mean, enmo; or none>
-TIME_RANGE: <YYYY-MM-DD HH:MM> to <YYYY-MM-DD HH:MM>"""
-# Added while there is no baseline: models otherwise reassure ("no sign of stress") from a single value.
-NO_BASELINE = """
+OUTPUT_FORMAT = """The user reads your reply on a phone, in a chat. Answer the way a knowledgeable friend would, in free Markdown and in the language of the question: the answer first, with its key figures in **bold**, then the explanation the question deserves, shaped however reads best on a small screen: pick the few findings that matter rather than listing everything measured. Use everyday words, not column ids or tool names.
 
-These records cover only {days} day(s), so this person has NO baseline yet. For any question whether they are stressed, tense, relaxed, healthy, or whether a value is normal, the first sentence must say that this cannot be judged yet, followed by the measured value. Do not write that there is or is not a sign of stress, and do not call any value normal, stable, typical of rest or fine. Comparing two activities or two times is allowed."""
-BASELINE_DAYS = 3
+The records may cover only minutes or hours. Work with what is there: compare moments and activities within it, use your own knowledge of the body to say what the values suggest, and give your best reading with how sure you are of it. Make clear what was measured and what is your interpretation. Do not diagnose.
+
+End with these two lines, which the app turns into a chart and removes from the text:
+CHART: <one or two column ids that best show your answer, comma-separated, e.g. hr_mean, enmo; or none>
+TIME_RANGE: <YYYY-MM-DD HH:MM> to <YYYY-MM-DD HH:MM>"""
 _CHART = re.compile(r"(?im)^\W*CHART\W*:\W*(.*?)\W*$")
 _RANGE = re.compile(r"(?im)^\W*TIME_RANGE\W*:\W*(\d{4}-\d\d-\d\d \d\d:\d\d)\W*(?:to|-|–)\W*(\d{4}-\d\d-\d\d \d\d:\d\d).*$")
 CONFIG = RunConfig(lead_tools=(), force_plan=True, max_llm_calls=40, max_seconds=300)   # as in the paper: plan, delegate
@@ -282,11 +272,9 @@ def ask(question: str, store, user: str, profile: dict, provider, now: datetime 
     rows = store.since(user, (now - timedelta(days=CHAT_DAYS)).strftime(TIME_FORMAT))
     if not rows:
         return {"markdown": f"Chưa có dữ liệu nào trong {CHAT_DAYS} ngày gần đây. Hãy kiểm tra thiết bị đã bật và có WiFi."}
-    days = len({r["time"][:10] for r in rows})
-    output_format = OUTPUT_FORMAT + (NO_BASELINE.format(days=days) if days < BASELINE_DAYS else "")
     with tempfile.TemporaryDirectory() as work:
         res = asyncio.run(run_task(question, provider=provider, workspace=work, sandbox="read-only", now=now,
-                                   config=CONFIG, output_format=output_format,
+                                   config=CONFIG, output_format=OUTPUT_FORMAT,
                                    data={"kind": "live", "profile": profile, "minutes": rows}))
     if not res.answer:
         raise RuntimeError(res.error or "no answer")

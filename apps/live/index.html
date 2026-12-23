@@ -51,7 +51,7 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const NAMES = { hr_mean:'Nhịp tim', hr_min:'Nhịp tim thấp nhất', hr_max:'Nhịp tim cao nhất', pct_hrmax:'% nhịp tim tối đa',
-  rmssd:'HRV (RMSSD)', sdnn:'HRV (SDNN)', stress_si:'Chỉ số căng thẳng', mets:'Cường độ (MET)', kcal:'Năng lượng mỗi phút',
+  rmssd:'HRV (RMSSD)', sdnn:'HRV (SDNN)', stress_si:'Chỉ số căng thẳng', hrv_minutes:'Số phút đủ yên để đo HRV', mets:'Cường độ (MET)', kcal:'Năng lượng mỗi phút',
   enmo:'Mức vận động', active_seconds:'Giây vận động mỗi phút', acc_peak:'Gia tốc đỉnh', ppg_quality:'Chất lượng tín hiệu' };
 const ACTS = { sitting:'Ngồi', lying:'Nằm', standing:'Đứng', walking:'Đi bộ', running:'Chạy', sprinting:'Chạy nhanh', unknown:'Không rõ' };
 const ACT_COLORS = { sitting:'#CFE3F7', lying:'#D9D2F0', standing:'#D3EFE6', walking:'#FBE6B8', running:'#F7C9B4', sprinting:'#F2AFA0', unknown:'#E9EDF2' };
