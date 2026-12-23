@@ -39,14 +39,15 @@ from dsh_py.state import Budget, RunInput, RunState, timeout
 from dsh_py.engine.tools import ToolRegistry
 from dsh_py.engine.tools.bash_tool import create_bash_tool
 from dsh_py.engine.tools.fs_tool import create_edit_file_tool, create_read_file_tool, create_write_file_tool
-from dsh_py import sensor
+from dsh_py import live, sensor
 from dsh_py.wearable import ALL_METRICS, WEARABLE_TOOLS, compact_input, create_wearable_tools, parse_wearable_input
 from dsh_py.wearable.data import bundle_from_json, render_input
 
 # Every tool the runner can build: the wearable groups A-F, the minute-record (sensor) tools, plus the generic
 # file/shell tools. An agent gets exactly the subset its registry contract declares.
 BUILTIN_TOOLS: tuple[str, ...] = ("bash", "read_file", "write_file", "edit_file")
-TOOL_NAMES: tuple[str, ...] = tuple(dict.fromkeys((*WEARABLE_TOOLS, *sensor.SENSOR_TOOLS, *BUILTIN_TOOLS)))
+TOOL_NAMES: tuple[str, ...] = tuple(dict.fromkeys((*WEARABLE_TOOLS, *sensor.SENSOR_TOOLS, *live.LIVE_TOOLS,
+                                              *BUILTIN_TOOLS)))
 
 
 @dataclass
@@ -123,6 +124,9 @@ async def run_task(
     if data is not None and (json.loads(data) if isinstance(data, str) else data).get("kind") == "sensor":
         bundle = sensor.bundle_from_json(data, task)   # minute records with reported labels (SensorQA)
         model_input = sensor.render_input(task, bundle)
+    elif data is not None and (json.loads(data) if isinstance(data, str) else data).get("kind") == "live":
+        bundle = live.bundle_from_json(data, task)     # per-minute device records (apps/live)
+        model_input = live.render_input(task, bundle)
     elif data is not None:
         bundle = bundle_from_json(data, task)
         model_input = render_input(task, bundle, data_window)
@@ -171,6 +175,8 @@ async def run_task(
         if sensor.is_sensor(bundle):
             definitions = sensor.create_sensor_tools(bundle, [t for t in tools if t in sensor.SENSOR_TOOLS],
                                                      fs=fs, shell=shell, work_dir=work_dir)
+        elif live.is_live(bundle):
+            definitions = live.create_live_tools(bundle, [t for t in tools if t in live.LIVE_TOOLS])
         else:
             definitions = create_wearable_tools(bundle, [t for t in tools if t in WEARABLE_TOOLS],
                                                 metrics or ALL_METRICS, fs=fs, shell=shell, work_dir=work_dir,

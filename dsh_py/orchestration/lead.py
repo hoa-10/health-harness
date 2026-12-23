@@ -28,6 +28,7 @@ from dsh_py.engine.tools.schema import ToolDefinition, define_tool
 from dsh_py.orchestration import agents as ha
 from dsh_py.orchestration.planned import (RunConfig, TaskNode, agent_problems, conclusion_block,
                                           deterministic_output_problems, run_tasks, unsupported_numbers)
+from dsh_py.live import LIVE_TOOLS, is_live
 from dsh_py.sensor import SENSOR_LEAD_TOOLS, is_sensor
 from dsh_py.state import NodeState, RunState
 from dsh_py.wearable.data import mentioned_metrics
@@ -113,10 +114,12 @@ class Lead:
         self.delegations = 0
         self._lock = threading.Lock()
         # minute-level label records get their own tools and workers; everything else is the wearable setup
-        self.kind = "sensor" if is_sensor(state.input.data) else "wearable"
+        self.kind = "sensor" if is_sensor(state.input.data) else "live" if is_live(state.input.data) else "wearable"
         lead_tools = LEAD_TOOLS if config.lead_tools is None else config.lead_tools
         if self.kind == "sensor" and lead_tools:   # a measuring lead on label records uses the label tools
             lead_tools = SENSOR_LEAD_TOOLS
+        if self.kind == "live" and lead_tools:
+            lead_tools = LIVE_TOOLS
         registry = ToolRegistry()
         base = make_registry(lead_tools, "lead", None)
         for name in lead_tools:

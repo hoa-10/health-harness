@@ -84,7 +84,17 @@ SENSOR_SUBAGENTS.register("timeline_agent", AgentSpec(
     "Measures when the user's reported activities and contexts happened: their runs, start and end times, order "
     "and longest stretches.",
     ("label_segments", "labels_at", "run_python"), ()))
-CATALOGS = {"wearable": SUBAGENTS, "sensor": SENSOR_SUBAGENTS}
+
+# Per-minute records of the user's own device (dsh_py/live): the deployed chat.
+LIVE_SUBAGENTS = SubagentRegistry()
+LIVE_SUBAGENTS.register("heart_agent", AgentSpec(
+    "Measures heart rate, heart-rate variability and the stress index per minute, at rest and during activities, "
+    "and how they changed.",
+    ("minute_stats", "minute_compare", "minute_series", "activity_timeline"), (), prompt_file=True))
+LIVE_SUBAGENTS.register("movement_agent", AgentSpec(
+    "Measures what the user was doing and for how long, movement intensity, energy use and detected falls.",
+    ("activity_timeline", "minute_stats", "minute_compare", "minute_series"), (), prompt_file=True))
+CATALOGS = {"wearable": SUBAGENTS, "sensor": SENSOR_SUBAGENTS, "live": LIVE_SUBAGENTS}
 
 # Read-only compatibility mapping for external callers while the registry is
 # the canonical API.
@@ -151,8 +161,8 @@ async def run_agent(name: str, message: str, llm: LlmCallable, make_registry: Ma
 
 
 def spec_of(name: str) -> AgentSpec:
-    """An agent of any catalog (the wearable one first)."""
-    return SENSOR_SUBAGENTS.get(name) if name in SENSOR_SUBAGENTS.mapping else SUBAGENTS.get(name)
+    """An agent of any catalog (their names do not overlap)."""
+    return next((c for c in CATALOGS.values() if name in c.mapping), SUBAGENTS).get(name)
 
 
 def planner_catalog(kind: str = "wearable") -> dict[str, str]:

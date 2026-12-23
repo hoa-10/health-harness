@@ -112,6 +112,8 @@ eval/                   evaluation code
   hpc/, colab/          launch scripts for HPC and Colab
 baselines/              PHIA, PHA and SDK-agent baselines (same model, same questions)
 apps/chat/              a small chat demo over Vague-QA records (see below)
+data_processing/        Pulse Sensor + IMU raw signals -> per-minute rows (session.py), benchmark and validation
+apps/live/              the deployed chat: device data in, one row per minute, free-text answers with charts (README there)
 scripts/                data preparation and single-run scripts
 tests/                  unit tests, mirroring dsh_py/
 ```

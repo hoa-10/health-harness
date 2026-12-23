@@ -1,0 +1,21 @@
+# Render Blueprint for apps/live (free plan). Secrets are typed in the Render dashboard, never committed.
+services:
+  - type: web
+    name: healthharness-live
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r apps/live/requirements.txt
+    startCommand: python -u apps/live/server.py
+    healthCheckPath: /health
+    envVars:
+      - { key: PYTHON_VERSION, value: 3.12.11 }
+      - { key: OMP_NUM_THREADS, value: "1" }
+      - { key: LIVE_PROVIDER, value: google }      # or deepseek, with DEEPSEEK_API_KEY
+      - { key: GOOGLE_THINKING, value: "off" }
+      - { key: GOOGLE_API_KEY, sync: false }
+      - { key: SUPABASE_URL, sync: false }
+      - { key: SUPABASE_KEY, sync: false }
+      - { key: DEVICE_KEY, generateValue: true }
+      - { key: APP_CODE, generateValue: true }
+      - { key: LIVE_PROFILE, sync: false }         # {"age": 22, "weight_kg": 65, "height_cm": 170, "sex": "male"}
