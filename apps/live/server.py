@@ -6,10 +6,10 @@ POST /ingest (header X-Device-Key), 50 Hz batches of any length, t0_ms = Unix ti
     {"board": "ppg", "t0_ms": 1766500000000, "pulse": [1379, ...]}
     {"board": "imu", "t0_ms": 1766500000000, "acc": [[x, y, z], ...],            # g
      "activity": ["sitting", "walking", ...], "fall": [0, 0, ...]}               # model outputs, spread evenly
-POST /api/ask {"question": ...} and GET /api/latest (header X-App-Code): the chat page.   GET /health: uptime ping.
+POST /api/ask {"question": ...} and GET /api/latest: the chat page, open to anyone with the link.   GET /health: uptime ping.
 
 Raw samples stay in memory only until their minute is computed; a restart loses at most the last few minutes.
-Environment (or the repo's .env): DEVICE_KEY, APP_CODE, LIVE_PROFILE (JSON: age, weight_kg, height_cm, sex),
+Environment (or the repo's .env): DEVICE_KEY, LIVE_PROFILE (JSON: age, weight_kg, height_cm, sex),
 LIVE_PROVIDER (deepseek | google | ...) with that provider's key, SUPABASE_URL + SUPABASE_KEY (else SQLite),
 UTC_OFFSET (hours, default 7), MAX_LATE_MIN (oldest accepted sample, default 10). See README.md.
 """
@@ -285,7 +285,7 @@ def ask(question: str, store, user: str, profile: dict, provider, now: datetime 
 
 # --- web server ---------------------------------------------------------------
 
-def make_handler(store, recorder: Recorder, user: str, profile: dict, provider, device_key: str, app_code: str):
+def make_handler(store, recorder: Recorder, user: str, profile: dict, provider, device_key: str):
     asking = threading.Semaphore(2)
 
     class Handler(BaseHTTPRequestHandler):
@@ -318,10 +318,8 @@ def make_handler(store, recorder: Recorder, user: str, profile: dict, provider, 
             if self.path == "/health":
                 return self.reply(200, {"ok": True})
             if self.path == "/api/latest":
-                if self.allowed("X-App-Code", app_code):
-                    start = (datetime.now(TZ) - timedelta(days=1)).strftime(TIME_FORMAT)
-                    self.reply(200, {"row": (store.since(user, start) or [None])[-1]})
-                return None
+                start = (datetime.now(TZ) - timedelta(days=1)).strftime(TIME_FORMAT)
+                return self.reply(200, {"row": (store.since(user, start) or [None])[-1]})
             if self.path == "/":
                 return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             return self.reply(404, {"error": "not found"})
@@ -332,12 +330,11 @@ def make_handler(store, recorder: Recorder, user: str, profile: dict, provider, 
                     if self.allowed("X-Device-Key", device_key):
                         self.reply(200, {"samples": recorder.add(self.body())})
                 elif self.path == "/api/ask":
-                    if self.allowed("X-App-Code", app_code):
-                        question = str(self.body()["question"]).strip()[:1000]
-                        if not question:
-                            raise ValueError("empty question")
-                        with asking:
-                            self.reply(200, ask(question, store, user, profile, provider))
+                    question = str(self.body()["question"]).strip()[:1000]
+                    if not question:
+                        raise ValueError("empty question")
+                    with asking:
+                        self.reply(200, ask(question, store, user, profile, provider))
                 else:
                     self.reply(404, {"error": "not found"})
             except (ValueError, KeyError, TypeError, IndexError) as e:
@@ -355,8 +352,8 @@ def make_handler(store, recorder: Recorder, user: str, profile: dict, provider, 
 def main() -> None:
     env = os.environ.get
     public = "PORT" in os.environ                    # set by the cloud host
-    if public and not (env("DEVICE_KEY") and env("APP_CODE") and env("LIVE_PROFILE")):
-        sys.exit("DEVICE_KEY, APP_CODE and LIVE_PROFILE must be set on a public server")
+    if public and not (env("DEVICE_KEY") and env("LIVE_PROFILE")):
+        sys.exit("DEVICE_KEY and LIVE_PROFILE must be set on a public server")
     profile = json.loads(env("LIVE_PROFILE") or '{"age": 22, "weight_kg": 65, "height_cm": 170, "sex": "male"}')
     store = SupabaseStore(env("SUPABASE_URL"), env("SUPABASE_KEY", "")) if env("SUPABASE_URL") \
         else SqliteStore(env("LIVE_DB", str(HERE / "live.db")))
@@ -368,7 +365,7 @@ def main() -> None:
     host, port = ("0.0.0.0", int(env("PORT"))) if public else ("127.0.0.1", int(env("LIVE_PORT", "8765")))
     print(f"HealthHarness live on http://{host}:{port} ({type(store).__name__}, {provider.name})", flush=True)
     ThreadingHTTPServer((host, port), make_handler(store, recorder, "me", profile, provider,
-                                                   env("DEVICE_KEY", "dev"), env("APP_CODE", "dev"))).serve_forever()
+                                                   env("DEVICE_KEY", "dev"))).serve_forever()
 
 
 if __name__ == "__main__":

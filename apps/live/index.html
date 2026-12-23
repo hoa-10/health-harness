@@ -59,11 +59,8 @@ const act = a => ACTS[a] || a, color = a => ACT_COLORS[a] || '#E3D9CF';
 const activity = s => s ? s.split(' -> ').map(p => p.replace(/^(.+?)( \d+s)?$/, (_, n, t) => act(n) + (t || ''))).join(' → ') : '';
 
 async function api(path, options = {}) {
-  let code = localStorage.getItem('code');
-  if (!code) { code = (prompt('Mã truy cập:') || '').trim(); if (code) localStorage.setItem('code', code); }
-  const res = await fetch(path, { ...options, headers: { 'Content-Type':'application/json', 'X-App-Code': encodeURIComponent(code || '') } });
+  const res = await fetch(path, { ...options, headers: { 'Content-Type':'application/json' } });
   const data = await res.json();
-  if (res.status === 401) { localStorage.removeItem('code'); throw new Error('Mã truy cập không đúng. Hãy thử lại.'); }
   if (!res.ok) throw new Error(data.error);
   return data;
 }
@@ -76,7 +73,7 @@ async function latest() {
       (row.fall === 'yes' ? ' · ⚠ phát hiện ngã' : '') : 'Chưa có dữ liệu trong 24 giờ qua';
   } catch (e) { $('now').textContent = e.message; }
 }
-latest(); setInterval(() => { if (!document.hidden && localStorage.getItem('code')) latest(); }, 30000);
+latest(); setInterval(() => { if (!document.hidden) latest(); }, 30000);
 
 for (const q of ['Hôm nay nhịp tim của tôi thế nào?', 'Hôm nay tôi vận động bao lâu?', 'Lúc nghỉ tôi có căng thẳng không?']) {
   const b = document.createElement('button'); b.type = 'button'; b.textContent = q; b.onclick = () => send(q); $('hints').append(b);

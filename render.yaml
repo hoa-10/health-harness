@@ -16,5 +16,4 @@ services:
       - { key: SUPABASE_URL, sync: false }
       - { key: SUPABASE_KEY, sync: false }
       - { key: DEVICE_KEY, generateValue: true }
-      - { key: APP_CODE, generateValue: true }
       - { key: LIVE_PROFILE, sync: false }         # {"age": 22, "weight_kg": 65, "height_cm": 170, "sex": "male"}
