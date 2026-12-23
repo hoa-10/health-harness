@@ -11,9 +11,8 @@ services:
     envVars:
       - { key: PYTHON_VERSION, value: 3.12.11 }
       - { key: OMP_NUM_THREADS, value: "1" }
-      - { key: LIVE_PROVIDER, value: google }      # or deepseek, with DEEPSEEK_API_KEY
-      - { key: GOOGLE_THINKING, value: "off" }
-      - { key: GOOGLE_API_KEY, sync: false }
+      - { key: LIVE_PROVIDER, value: deepseek }    # or google, with GOOGLE_API_KEY and GOOGLE_THINKING=off
+      - { key: DEEPSEEK_API_KEY, sync: false }
       - { key: SUPABASE_URL, sync: false }
       - { key: SUPABASE_KEY, sync: false }
       - { key: DEVICE_KEY, generateValue: true }
