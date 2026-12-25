@@ -53,6 +53,7 @@ def test_answer_and_chart():
                                                 "TIME_RANGE: 2026-12-23 21:00 to 2026-12-23 21:04")
     assert (text, columns, period) == ("Nhịp tim **82 bpm**.", ["hr_mean", "enmo"], ("2026-12-23 21:00", "2026-12-23 21:04"))
     assert look == {"view": "compare", "caption": "Tim nhanh hơn khi đi bộ."}
+    assert server.split_answer("ok\nCHART: none\nVIEW: none\nCAPTION: none\nTIME_RANGE: none")[0] == "ok"
     assert server.split_answer("ok\nCHART: none") == ("ok", [], None, {"view": "time", "caption": ""})
     assert server.chart_data(ROWS, ["hr_mean"], *period)["activities"] == [
         {"activity": "walking", "minutes": 2.6, "mean": {"hr_mean": 100}}, {"activity": "sitting", "minutes": 2.4, "mean": {"hr_mean": 71}}]

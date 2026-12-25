@@ -24,7 +24,8 @@ COLUMNS: dict[str, tuple[str, str]] = {
     "pct_hrmax": ("%", "heart rate as a share of the age-predicted maximum"),
     "rmssd": ("ms", "heart-rate variability (RMSSD) of the 5 minutes ending here, only while still"),
     "sdnn": ("ms", "heart-rate variability (SDNN) of the 5 minutes ending here, only while still"),
-    "stress_si": ("index", "Baevsky stress index of the 5 minutes ending here, only while still; higher = more tense"),
+    "stress_si": ("index", "Baevsky stress index of the 5 minutes ending here, only while still; higher = more tense. "
+                  "Square-root (Kubios) scale: the 80-150 often quoted at rest is about 9-12 here; cutoffs are not settled"),
     "hrv_minutes": ("min", "clean, still minutes behind the HRV and stress values (of the last 5)"),
     "mets": ("MET", "energy intensity estimated from heart rate"),
     "kcal": ("kcal", "energy used in the minute, estimated from heart rate"),

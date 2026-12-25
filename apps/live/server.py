@@ -207,9 +207,11 @@ class Recorder:
 
 # --- chat ---------------------------------------------------------------------
 
-OUTPUT_FORMAT = """The user reads your reply on a phone and has no medical or technical background: numbers alone mean nothing to them. Answer in the language of the question, in free Markdown, as a knowledgeable friend would.
+OUTPUT_FORMAT = """The user reads your reply on a phone and has no medical or technical background: numbers alone mean nothing to them. Write everything, the caption included, in {language}, in free Markdown, as a knowledgeable friend would.
 
-Usually this order reads best; a simple question needs only the first line:
+When the user reports symptoms that can be an emergency (such as chest pain, trouble breathing, fainting), first tell them to get medical help now{emergency}; only then, briefly, what the data shows, and never as a reason to wait.
+
+Otherwise this order reads best; a simple question needs only the first line:
 - one plain sentence that answers the question, in **bold**, opened by a sign: \U0001F7E2 fine, \U0001F7E1 worth watching, \U0001F534 needs checking (e.g. a detected fall), \u26AA the data cannot tell;
 - two or three bullets of one short sentence each: what it means first, then at most one rounded figure in brackets, with something familiar to compare it to. Leave the rest out: the app shows the measurements separately;
 - one small thing they can do, opened by \U0001F4A1, when there is a useful one.
@@ -220,11 +222,12 @@ The records may cover only minutes or hours. Work with what is there: compare mo
 End with these lines, which the app turns into a chart under your text:
 CHART: <the column id that best shows your answer, or two if both are needed, e.g. hr_mean; or none when a picture adds nothing>
 VIEW: <time: how it changed | compare: its average in each activity | share: how long each activity lasted, for questions about duration>
-CAPTION: <one short plain sentence in the user's language: what to notice in the chart>
+CAPTION: <one short plain sentence: what to notice in the chart>
 TIME_RANGE: <YYYY-MM-DD HH:MM> to <YYYY-MM-DD HH:MM>"""
+_ENGLISH = re.compile(r"(?i)\b(the|is|my|what|how|did|was|were|are|does|have)\b")
 _CHART = re.compile(r"(?im)^\W*CHART\W*:\W*(.*?)\W*$")
 _RANGE = re.compile(r"(?im)^\W*TIME_RANGE\W*:\W*(\d{4}-\d\d-\d\d \d\d:\d\d)\W*(?:to|-|–)\W*(\d{4}-\d\d-\d\d \d\d:\d\d).*$")
-_VIEW = re.compile(r"(?im)^\W*VIEW\W*:\W*(time|compare|share)\b.*$")
+_VIEW = re.compile(r"(?im)^\W*VIEW\W*:\W*(\w*).*$")
 _CAPTION = re.compile(r"(?im)^\W*CAPTION\W*:[ *_`]*(.+?)[ *_`]*$")
 CONFIG = RunConfig(lead_tools=(), force_plan=True, max_llm_calls=40, max_seconds=300)   # as in the paper: plan, delegate
 
@@ -278,10 +281,9 @@ def split_answer(text: str) -> tuple[str, list[str], tuple[str, str] | None, dic
     named, period = _CHART.findall(text), _RANGE.findall(text)
     columns = [c for c in re.findall(r"[a-z_]+", named[-1].lower()) if c in COLUMNS][:2] if named else []
     view, caption = _VIEW.findall(text), _CAPTION.findall(text)
-    for line in (_CHART, _RANGE, _VIEW, _CAPTION):
-        text = line.sub("", text)
+    text = re.sub(r"(?im)^\W*(CHART|VIEW|CAPTION|TIME_RANGE)\W*:.*$", "", text)       # also when filled in wrongly
     return text.strip(), columns, period[-1] if period else None, {
-        "view": view[-1].lower() if view else "time", "caption": caption[-1] if caption else ""}
+        "view": view[-1].lower() if view and view[-1].lower() in ("compare", "share") else "time", "caption": caption[-1] if caption else ""}
 
 
 def how(state) -> dict:
@@ -296,9 +298,12 @@ def ask(question: str, store, user: str, profile: dict, provider, now: datetime 
     rows = store.since(user, (now - timedelta(days=CHAT_DAYS)).strftime(TIME_FORMAT))
     if not rows:
         return {"markdown": f"Chưa có dữ liệu nào trong {CHAT_DAYS} ngày gần đây. Hãy kiểm tra thiết bị đã bật và có WiFi."}
+    english = question.isascii() and _ENGLISH.search(question)        # the app is Vietnamese, also typed without accents
+    output_format = OUTPUT_FORMAT.format(language="English" if english else "Vietnamese",
+                                         emergency="" if english else " (115 in Vietnam)")
     with tempfile.TemporaryDirectory() as work:
         res = asyncio.run(run_task(question, provider=provider, workspace=work, sandbox="read-only", now=now,
-                                   config=CONFIG, output_format=OUTPUT_FORMAT,
+                                   config=CONFIG, output_format=output_format,
                                    data={"kind": "live", "profile": profile, "minutes": rows}))
     if not res.answer:
         raise RuntimeError(res.error or "no answer")
