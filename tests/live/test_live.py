@@ -103,3 +103,29 @@ def test_supabase_store_pages_and_upserts():
     s.save("me", {"time": "2026-12-23 21:00"})
     assert calls[0].url.path == "/rest/v1/live_minutes" and "merge-duplicates" in calls[0].headers["Prefer"]
     assert calls[0].headers["apikey"] == "k" and s.since("me", "t") == rows and len(calls) == 3
+
+
+def test_fall_alarm_rings_once_per_fall(tmp_path, monkeypatch):
+    import queue
+    rung = queue.Queue()
+    r = server.Recorder(server.SqliteStore(str(tmp_path / "x.db")), "me", {}, alarm=rung.put)
+    now = 29_400_000 * 60 + 90.0
+    r.add(batch("imu", now - 40, 250, fall=[0, 0, 0, 0, 0]), now)
+    fallen = batch("imu", now - 35, 250, fall=[0, 0, 1, 0, 0])
+    r.add(fallen, now); r.add(fallen, now)                       # sent twice
+    r.add(batch("ppg", now - 35, 250), now)
+    assert rung.get(timeout=2) == now - 33
+    r.add(batch("imu", now, 50, fall=[1]), now + 5)              # a second fall, 33 s later
+    assert rung.get(timeout=2) == now and rung.empty()
+
+    import httpx
+    calls = []
+    def api(request):
+        calls.append(request.content.decode())
+        return httpx.Response(500 if len(calls) == 1 else 200, json={})
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    http = httpx.Client(transport=httpx.MockTransport(api))
+    monkeypatch.delenv("PUSHOVER_TOKEN", raising=False)
+    assert not server.fall_alarm(now, http) and not calls
+    monkeypatch.setenv("PUSHOVER_TOKEN", "t"); monkeypatch.setenv("PUSHOVER_USER", "u")
+    assert server.fall_alarm(now, http) and len(calls) == 2 and "priority=2" in calls[1]

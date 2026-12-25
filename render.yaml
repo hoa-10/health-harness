@@ -13,6 +13,8 @@ services:
       - { key: OMP_NUM_THREADS, value: "1" }
       - { key: LIVE_PROVIDER, value: deepseek }    # or google, with GOOGLE_API_KEY and GOOGLE_THINKING=off
       - { key: DEEPSEEK_API_KEY, sync: false }
+      - { key: PUSHOVER_TOKEN, sync: false }        # fall alarm on a phone
+      - { key: PUSHOVER_USER, sync: false }
       - { key: SUPABASE_URL, sync: false }
       - { key: SUPABASE_KEY, sync: false }
       - { key: DEVICE_KEY, generateValue: true }

@@ -11,6 +11,7 @@ POST /api/ask {"question": ...} and GET /api/latest: the chat page, open to anyo
 Raw samples stay in memory only until their minute is computed; a restart loses at most the last few minutes.
 Environment (or the repo's .env): DEVICE_KEY, LIVE_PROFILE (JSON: age, weight_kg, height_cm, sex),
 LIVE_PROVIDER (deepseek | google | ...) with that provider's key, SUPABASE_URL + SUPABASE_KEY (else SQLite),
+PUSHOVER_TOKEN + PUSHOVER_USER (alarm on a phone when a fall is detected; without them it is only logged),
 UTC_OFFSET (hours, default 7), MAX_LATE_MIN (oldest accepted sample, default 10). See README.md.
 """
 from __future__ import annotations
@@ -121,11 +122,33 @@ def fill_short(x: np.ndarray, longest: int = 10) -> np.ndarray:
     return x
 
 
+def fall_alarm(t: float, http=httpx) -> bool:
+    """Ring the carer's phone (Pushover emergency priority: repeats every 30 s until someone confirms, 30 min at most)."""
+    token, user = os.environ.get("PUSHOVER_TOKEN"), os.environ.get("PUSHOVER_USER")
+    at = datetime.fromtimestamp(t, TZ).strftime("%H:%M:%S")
+    if not (token and user):
+        print(f"[fall] {at}, nobody alerted: PUSHOVER_TOKEN and PUSHOVER_USER are not set", flush=True)
+        return False
+    for wait in (2, 5, 15, 0):
+        try:
+            http.post("https://api.pushover.net/1/messages.json", timeout=15, data={
+                "token": token, "user": user, "priority": 2, "retry": 30, "expire": 1800, "sound": "siren",
+                "title": "🔴 Có thể vừa bị ngã", "message": f"Thiết bị phát hiện ngã lúc {at}. Hãy gọi hoặc đến kiểm tra ngay."
+            }).raise_for_status()
+            print(f"[fall] {at}, alarm sent", flush=True)
+            return True
+        except httpx.HTTPError as e:
+            print(f"[fall] alarm failed: {type(e).__name__}", flush=True)       # the error text may hold the token
+            time.sleep(wait)
+    return False
+
+
 class Recorder:
     """Raw samples of the last minutes on a 50 Hz clock grid; every settled minute with new data becomes a row."""
 
-    def __init__(self, store, user: str, profile: dict) -> None:
-        self.store, self.user, self.profile = store, user, profile
+    def __init__(self, store, user: str, profile: dict, alarm=fall_alarm) -> None:
+        self.store, self.user, self.profile, self.alarm = store, user, profile, alarm
+        self.last_fall = 0.0
         self.minutes: dict[int, dict[str, np.ndarray]] = {}     # Unix minute -> its samples
         self.dirty: set[int] = set()
         self.lock = threading.Lock()
@@ -156,6 +179,12 @@ class Recorder:
                 for k, values in labels.items():
                     buf[k][at] = values[here].astype(str if k == "activity" else float)
                 self.dirty.add(int(m))
+            fell = t0 + int(np.argmax(labels["fall"] > 0)) / FS if "fall" in labels and (labels["fall"] > 0).any() else 0
+            ring = fell > self.last_fall + 30             # not again for a batch the board sends twice
+            if ring:
+                self.last_fall = fell
+        if ring:
+            threading.Thread(target=self.alarm, args=(fell,), daemon=True).start()
         return len(x)
 
     def compute(self, m: int) -> dict:
