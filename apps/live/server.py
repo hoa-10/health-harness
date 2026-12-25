@@ -207,15 +207,25 @@ class Recorder:
 
 # --- chat ---------------------------------------------------------------------
 
-OUTPUT_FORMAT = """The user reads your reply on a phone, in a chat. Answer the way a knowledgeable friend would, in free Markdown and in the language of the question: the answer first, with its key figures in **bold**, then the explanation the question deserves, shaped however reads best on a small screen: pick the few findings that matter rather than listing everything measured. Use everyday words, not column ids or tool names.
+OUTPUT_FORMAT = """The user reads your reply on a phone and has no medical or technical background: numbers alone mean nothing to them. Answer in the language of the question, in free Markdown, as a knowledgeable friend would.
 
-The records may cover only minutes or hours. Work with what is there: compare moments and activities within it, use your own knowledge of the body to say what the values suggest, and give your best reading with how sure you are of it. Make clear what was measured and what is your interpretation. Do not diagnose.
+Usually this order reads best; a simple question needs only the first line:
+- one plain sentence that answers the question, in **bold**, opened by a sign: \U0001F7E2 fine, \U0001F7E1 worth watching, \U0001F534 needs checking (e.g. a detected fall), \u26AA the data cannot tell;
+- two or three bullets of one short sentence each: what it means first, then at most one rounded figure in brackets, with something familiar to compare it to. Leave the rest out: the app shows the measurements separately;
+- one small thing they can do, opened by \U0001F4A1, when there is a useful one.
+Say everything in everyday words: no abbreviations, column ids or tool names (say how relaxed the body is, how hard the heart works, how much they moved).
 
-End with these two lines, which the app turns into a chart and removes from the text:
-CHART: <one or two column ids that best show your answer, comma-separated, e.g. hr_mean, enmo; or none>
+The records may cover only minutes or hours. Work with what is there: compare moments and activities within it, use your own knowledge of the body to say what the values suggest, and let your wording show how sure you are. Do not diagnose.
+
+End with these lines, which the app turns into a chart under your text:
+CHART: <the column id that best shows your answer, or two if both are needed, e.g. hr_mean; or none when a picture adds nothing>
+VIEW: <time: how it changed | compare: its average in each activity | share: how long each activity lasted, for questions about duration>
+CAPTION: <one short plain sentence in the user's language: what to notice in the chart>
 TIME_RANGE: <YYYY-MM-DD HH:MM> to <YYYY-MM-DD HH:MM>"""
 _CHART = re.compile(r"(?im)^\W*CHART\W*:\W*(.*?)\W*$")
 _RANGE = re.compile(r"(?im)^\W*TIME_RANGE\W*:\W*(\d{4}-\d\d-\d\d \d\d:\d\d)\W*(?:to|-|–)\W*(\d{4}-\d\d-\d\d \d\d:\d\d).*$")
+_VIEW = re.compile(r"(?im)^\W*VIEW\W*:\W*(time|compare|share)\b.*$")
+_CAPTION = re.compile(r"(?im)^\W*CAPTION\W*:[ *_`]*(.+?)[ *_`]*$")
 CONFIG = RunConfig(lead_tools=(), force_plan=True, max_llm_calls=40, max_seconds=300)   # as in the paper: plan, delegate
 
 
@@ -250,14 +260,28 @@ def chart_data(rows: list[dict], columns: list[str], start: str, end: str) -> di
         v = [r[c] for r in rows if r.get(c) is not None]
         stats.append({"id": c, "unit": COLUMNS[c][0], "mean": round(sum(v) / len(v), 1), "min": round(min(v), 1),
                       "max": round(max(v), 1), "minutes": len(v)})
-    return {"columns": stats, "points": points, "minutes_per_point": step, "recorded_minutes": len(rows)}
+    activities = []
+    seconds = Counter()
+    for r in rows:
+        for name, sec in activity_seconds(r.get("activity")):
+            seconds[name] += sec
+    for name, sec in seconds.most_common():
+        whole = [r for r in rows if [n for n, _ in activity_seconds(r.get("activity"))] == [name]]
+        v = {c: [r[c] for r in whole if r.get(c) is not None] for c in columns}
+        activities.append({"activity": name, "minutes": round(sec / 60, 1),
+                           "mean": {c: round(sum(x) / len(x), 1) if x else None for c, x in v.items()}})
+    return {"columns": stats, "points": points, "activities": activities, "minutes_per_point": step, "recorded_minutes": len(rows)}
 
 
-def split_answer(text: str) -> tuple[str, list[str], tuple[str, str] | None]:
-    """The model's reply -> (text to show, chart columns, period)."""
+def split_answer(text: str) -> tuple[str, list[str], tuple[str, str] | None, dict]:
+    """The model's reply -> (text to show, chart columns, period, how to draw it)."""
     named, period = _CHART.findall(text), _RANGE.findall(text)
     columns = [c for c in re.findall(r"[a-z_]+", named[-1].lower()) if c in COLUMNS][:2] if named else []
-    return _RANGE.sub("", _CHART.sub("", text)).strip(), columns, period[-1] if period else None
+    view, caption = _VIEW.findall(text), _CAPTION.findall(text)
+    for line in (_CHART, _RANGE, _VIEW, _CAPTION):
+        text = line.sub("", text)
+    return text.strip(), columns, period[-1] if period else None, {
+        "view": view[-1].lower() if view else "time", "caption": caption[-1] if caption else ""}
 
 
 def how(state) -> dict:
@@ -278,9 +302,10 @@ def ask(question: str, store, user: str, profile: dict, provider, now: datetime 
                                    data={"kind": "live", "profile": profile, "minutes": rows}))
     if not res.answer:
         raise RuntimeError(res.error or "no answer")
-    text, columns, period = split_answer(res.answer)
+    text, columns, period, look = split_answer(res.answer)
+    chart = chart_data(rows, columns, *period) if columns and period else None
     return {"markdown": text, "how": how(res.state),
-            "chart": chart_data(rows, columns, *period) if columns and period else None}
+            "chart": {**chart, **look} if chart else None}
 
 
 # --- web server ---------------------------------------------------------------

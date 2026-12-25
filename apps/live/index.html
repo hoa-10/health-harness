@@ -22,12 +22,14 @@
   .md h3 { font-size:16px; color:var(--navy); margin:14px 0 4px; }
   .md ul { margin:4px 0; padding-left:20px; }
   .md strong { color:var(--navy); }
-  .stats { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
-  .stat { flex:1 1 150px; background:var(--panel); border-radius:10px; padding:8px 12px; font-size:13px; color:var(--muted); }
-  .stat b { display:block; font-size:21px; line-height:1.3; color:var(--navy); }
-  .chartbox { height:250px; margin-top:12px; }
-  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; color:var(--muted); margin-top:6px; }
+  figure { margin:14px 0 18px; } .ct { font-weight:600; color:var(--navy); font-size:15px; } .cs { font-size:13px; color:var(--muted); }
+  figcaption { font-size:14px; margin-top:8px; }
+  .chartbox { height:220px; margin-top:6px; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; color:var(--muted); margin-top:4px; }
   .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:5px; vertical-align:-1px; }
+  .bar { display:grid; grid-template-columns:84px 1fr; gap:10px; align-items:center; margin-top:8px; font-size:14px; }
+  .bar > div { display:flex; align-items:center; gap:8px; } .bar i { height:20px; border-radius:0 4px 4px 0; min-width:2px; } .bar b { white-space:nowrap; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; } th, td { text-align:left; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); font-weight:400; }
   details { margin-top:12px; font-size:13px; color:var(--muted); } summary { cursor:pointer; }
   details code { background:var(--panel); border-radius:5px; padding:1px 5px; margin-right:3px; }
   .error { color:#b3261e; } .typing { color:var(--muted); }
@@ -50,12 +52,17 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const NAMES = { hr_mean:'Nhịp tim', hr_min:'Nhịp tim thấp nhất', hr_max:'Nhịp tim cao nhất', pct_hrmax:'% nhịp tim tối đa',
-  rmssd:'HRV (RMSSD)', sdnn:'HRV (SDNN)', stress_si:'Chỉ số căng thẳng', hrv_minutes:'Số phút đủ yên để đo HRV', mets:'Cường độ (MET)', kcal:'Năng lượng mỗi phút',
-  enmo:'Mức vận động', active_seconds:'Giây vận động mỗi phút', acc_peak:'Gia tốc đỉnh', ppg_quality:'Chất lượng tín hiệu' };
-const ACTS = { sitting:'Ngồi', lying:'Nằm', standing:'Đứng', walking:'Đi bộ', running:'Chạy', sprinting:'Chạy nhanh', unknown:'Không rõ' };
-const ACT_COLORS = { sitting:'#CFE3F7', lying:'#D9D2F0', standing:'#D3EFE6', walking:'#FBE6B8', running:'#F7C9B4', sprinting:'#F2AFA0', unknown:'#E9EDF2' };
-const act = a => ACTS[a] || a, color = a => ACT_COLORS[a] || '#E3D9CF';
+const NAMES = { hr_mean:'Nhịp tim', hr_min:'Nhịp tim thấp nhất', hr_max:'Nhịp tim cao nhất', pct_hrmax:'Mức gắng sức của tim',
+  rmssd:'Mức thư giãn của cơ thể', sdnn:'Độ linh hoạt của nhịp tim', stress_si:'Mức căng thẳng', hrv_minutes:'Số phút đủ yên để đo', mets:'Độ nặng của vận động',
+  kcal:'Năng lượng tiêu hao', enmo:'Mức di chuyển', active_seconds:'Thời gian cử động', acc_peak:'Cú rung mạnh nhất', ppg_quality:'Độ rõ của tín hiệu mạch' };
+const UNITS = { hr_mean:'nhịp/phút', hr_min:'nhịp/phút', hr_max:'nhịp/phút', pct_hrmax:'% sức tối đa', kcal:'kcal mỗi phút', active_seconds:'giây mỗi phút' };
+const HINTS = { rmssd:'càng cao càng thư giãn', sdnn:'càng cao càng linh hoạt', stress_si:'càng cao càng căng', enmo:'càng cao càng di chuyển nhiều', mets:'ngồi yên khoảng 1, đi bộ khoảng 3–4' };
+const sub = id => UNITS[id] || HINTS[id] || '';
+const ACTS = { sitting:'Ngồi', lying:'Nằm', standing:'Đứng', walking:'Đi bộ', stairs:'Leo cầu thang', running:'Chạy', sprinting:'Chạy nhanh', jumping:'Nhảy', unknown:'Không rõ' };
+// one hue, darker = more effort; the exact activity is always written next to it
+const LEVELS = [['Nghỉ', '#86B6EF', ['lying', 'sitting', 'standing']], ['Đi lại', '#3F82D8', ['walking', 'stairs']], ['Vận động mạnh', '#184F95', ['running', 'sprinting', 'jumping']], ['Không rõ', '#D9DDE2', []]];
+const level = a => LEVELS.find(l => l[2].includes(a)) || LEVELS[3], color = a => level(a)[1];
+const act = a => ACTS[a] || a;
 const activity = s => s ? s.split(' -> ').map(p => p.replace(/^(.+?)( \d+s)?$/, (_, n, t) => act(n) + (t || ''))).join(' → ') : '';
 
 async function api(path, options = {}) {
@@ -93,40 +100,60 @@ async function send(q) {
 }
 
 function render(card, a) {
-  const c = a.chart, fmt = v => v.toLocaleString('vi-VN', { maximumFractionDigits: 1 });
-  card.innerHTML = `<div class="md">${DOMPurify.sanitize(marked.parse(a.markdown || ''))}</div>` + (c ? `
-    <div class="stats">${c.columns.map(s => `<div class="stat">${esc(NAMES[s.id] || s.id)} trung bình
-      <b>${fmt(s.mean)} ${esc(s.unit)}</b>${fmt(s.min)}–${fmt(s.max)} · đo được ${s.minutes}/${c.recorded_minutes} phút</div>`).join('')}</div>
-    <div class="chartbox"><canvas role="img" aria-label="Biểu đồ theo thời gian"></canvas></div>
-    <div class="legend">${[...new Set(c.points.map(p => p.activity).filter(Boolean))].map(x => `<span><i style="background:${color(x)}"></i>${esc(act(x))}</span>`).join('')}
-      ${c.points.some(p => p.fall) ? '<span><i style="background:#b3261e"></i>Phát hiện ngã</span>' : ''}</div>` : '') + (a.how ? `
-    <details><summary>Câu trả lời được tạo thế nào · ${a.how.llm_calls} lượt gọi mô hình</summary><ul>${a.how.agents.map(g => `
+  const c = a.chart, fmt = v => v == null ? '–' : v.toLocaleString('vi-VN', { maximumFractionDigits: Math.abs(v) < 20 ? 1 : 0 });
+  const bars = (title, note, rows, unit) => { const top = Math.max(...rows.map(r => r[1]));
+    return `<div class="ct">${esc(title)}</div><div class="cs">${esc(note)}</div>${rows.map(([x, v]) => `<div class="bar"><span>${esc(act(x))}</span><div>
+      <i style="background:${color(x)};width:${70 * v / top}%"></i><b>${fmt(v)}${unit}</b></div></div>`).join('')}`; };
+  const lines = () => c.columns.map(s => `<div class="ct">${esc(NAMES[s.id] || s.id)}</div><div class="cs">${esc(sub(s.id))}</div>
+      <div class="chartbox"><canvas role="img" aria-label="${esc(NAMES[s.id] || s.id)} theo thời gian, từ ${fmt(s.min)} đến ${fmt(s.max)}"></canvas></div>`).join('') +
+    `<div class="legend">${LEVELS.filter(l => c.points.some(p => p.activity && level(p.activity) === l)).map(l => `<span><i style="background:${l[1]}"></i>${l[0]}</span>`).join('')}
+      ${c.points.some(p => c.columns.some(s => p[s.id] == null)) ? '<span>Chỗ đứt nét: không đo được</span>' : ''}</div>`;
+  const share = c && (c.view === 'share' || c.columns[0].id === 'active_seconds');      // seconds per minute mean little to a reader
+  const compared = c && c.view === 'compare' ? c.columns.map(s => [s, c.activities.filter(x => x.mean[s.id] != null && x.activity !== 'unknown').map(x => [x.activity, x.mean[s.id]])]) : [];
+  const time = c && !share && !(compared.length && compared.every(x => x[1].length > 1));    // nothing to compare: show it over time
+  card.innerHTML = `<div class="md">${DOMPurify.sanitize(marked.parse(a.markdown || ''))}</div>` + (c ? `<figure>${time ? lines() : share ?
+      bars('Thời gian cho mỗi hoạt động', 'phút', c.activities.map(x => [x.activity, x.minutes]), ' phút') :
+      compared.map(([s, rows]) => bars(`${NAMES[s.id] || s.id} theo hoạt động`, ['trung bình', sub(s.id)].filter(Boolean).join(', '), rows, '')).join('<br>')}
+      ${c.caption ? `<figcaption>📈 ${esc(c.caption)}</figcaption>` : ''}</figure>` : '') + (a.how ? `
+    <details><summary>Xem chi tiết</summary>${c ? `<table><tr><th>Chỉ số</th><th>Trung bình</th><th>Thấp–cao</th><th>Đo được</th></tr>${c.columns.map(s =>
+      `<tr><td>${esc(NAMES[s.id] || s.id)}</td><td>${fmt(s.mean)} ${esc(s.unit)}</td><td>${fmt(s.min)}–${fmt(s.max)}</td><td>${s.minutes}/${c.recorded_minutes} phút</td></tr>`).join('')}</table>` : ''}
+      <p>Câu trả lời dựa trên ${a.how.llm_calls} lượt phân tích:</p><ul>${a.how.agents.map(g => `
       <li><b>${esc(g.agent.replace('_agent', ''))}</b> ${g.calls.map(x => `<code title="${esc(x.args)}">${esc(x.tool)}</code>`).join('')}</li>`).join('')}</ul></details>` : '');
-  if (c) draw(card.querySelector('canvas'), c);
+  const first = card.querySelector('.md > :first-child'), figure = card.querySelector('figure');
+  if (first && figure) first.after(figure);            // the answer, its picture, then the explanation
+  if (time) card.querySelectorAll('canvas').forEach((el, i) => draw(el, c, c.columns[i], fmt));
 }
 
-const bands = { id:'bands', beforeDatasetsDraw({ ctx, chartArea: r, scales: { x } }, _, { points }) {
-  const w = points.length > 1 ? x.getPixelForValue(1) - x.getPixelForValue(0) : 0;
-  ctx.save();
-  points.forEach((p, i) => {
-    const left = Math.max(r.left, x.getPixelForValue(i) - w / 2), right = Math.min(r.right, x.getPixelForValue(i) + w / 2);
-    if (p.activity) { ctx.fillStyle = color(p.activity); ctx.fillRect(left, r.top, right - left + .5, r.height); }
-    if (p.fall) { ctx.fillStyle = '#b3261e'; ctx.fillRect(x.getPixelForValue(i) - 1, r.top, 2, r.height); }
-  });
+// above the line: a strip naming the activity of each moment, and falls; on the line: its highest point
+const strip = { id:'strip', afterDraw({ ctx, chartArea: r, scales: { x, y } }, _, { points, id, fmt }) {
+  const w = points.length > 1 ? x.getPixelForValue(1) - x.getPixelForValue(0) : 0, top = r.top - 30, h = 18;
+  ctx.save(); ctx.font = '12px "Segoe UI",Roboto,Arial,sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  for (let i = 0; i < points.length;) {
+    let j = i; while (j < points.length && points[j].activity === points[i].activity) j++;
+    const a = points[i].activity, left = Math.max(r.left, x.getPixelForValue(i) - w / 2), right = Math.min(r.right, x.getPixelForValue(j - 1) + w / 2);
+    if (a) {
+      ctx.fillStyle = color(a); ctx.fillRect(left, top, Math.max(1, right - left - 2), h);
+      if (ctx.measureText(act(a)).width + 8 < right - left) { ctx.fillStyle = level(a) === LEVELS[2] || level(a) === LEVELS[1] ? '#fff' : '#1F2D3D'; ctx.fillText(act(a), (left + right) / 2, top + h / 2); }
+    }
+    i = j;
+  }
+  points.forEach((p, i) => { if (p.fall) { const at = x.getPixelForValue(i); ctx.fillStyle = '#b3261e'; ctx.fillRect(at - 1, top, 2, r.bottom - top);
+    ctx.textAlign = at > r.right - 40 ? 'right' : 'left'; ctx.fillText('⚠ Ngã', at + (at > r.right - 40 ? -5 : 5), r.bottom - 8); } });
+  const v = points.map(p => p[id]), max = Math.max(...v.filter(n => n != null)), k = v.indexOf(max), px = x.getPixelForValue(k), py = y.getPixelForValue(max);
+  ctx.fillStyle = '#2A78D6'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#1F2D3D'; ctx.textAlign = px > r.right - 50 ? 'right' : px < r.left + 50 ? 'left' : 'center'; ctx.fillText(`cao nhất ${fmt(max)}`, px, py - 12);
   ctx.restore();
 } };
 
-function draw(canvas, c) {
-  const days = c.points[0].time.slice(0, 10) !== c.points.at(-1).time.slice(0, 10), COLORS = ['#0b5394', '#A33B0B'];
-  const axis = (s, i) => ({ position: i ? 'right' : 'left', grid: { display: !i, color:'#ffffff99' }, title: { display:true, text: s.unit, color: COLORS[i] }, ticks: { color: COLORS[i], maxTicksLimit: 6 } });
-  new Chart(canvas, { type:'line', plugins:[bands],
-    data: { labels: c.points.map(p => days ? p.time.slice(5) : p.time.slice(11)), datasets: c.columns.map((s, i) => ({
-      label: NAMES[s.id] || s.id, data: c.points.map(p => p[s.id]), yAxisID: i ? 'y1' : 'y', borderColor: COLORS[i], backgroundColor: COLORS[i],
-      borderWidth: 2, borderDash: i ? [5, 3] : [], pointRadius: 1.5, spanGaps: false })) },
-    options: { maintainAspectRatio:false, animation:false, interaction: { mode:'index', intersect:false },
-      plugins: { legend: { position:'top', align:'start', labels: { boxWidth: 18, boxHeight: 1 } }, bands: { points: c.points },
-        tooltip: { callbacks: { footer: t => act(c.points[t[0].dataIndex].activity) || 'Không có dữ liệu' } } },
-      scales: { x: { grid: { display:false }, ticks: { maxTicksLimit: 6, maxRotation: 0 } }, y: axis(c.columns[0], 0), ...(c.columns[1] ? { y1: axis(c.columns[1], 1) } : {}) } } });
+function draw(canvas, c, s, fmt) {
+  const days = c.points[0].time.slice(0, 10) !== c.points.at(-1).time.slice(0, 10);
+  new Chart(canvas, { type:'line', plugins:[strip],
+    data: { labels: c.points.map(p => days ? p.time.slice(5) : p.time.slice(11)), datasets: [{ data: c.points.map(p => p[s.id]), borderColor:'#2A78D6',
+      backgroundColor:'#2A78D6', borderWidth:2, pointRadius: c.points.length < 3 ? 4 : 0, pointHoverRadius:5, spanGaps:false }] },
+    options: { maintainAspectRatio:false, animation:false, interaction: { mode:'index', intersect:false }, layout: { padding: { top: 34 } },
+      plugins: { legend: { display:false }, strip: { points: c.points, id: s.id, fmt },
+        tooltip: { displayColors:false, callbacks: { label: t => `${NAMES[s.id] || s.id}: ${fmt(t.raw)}`, footer: t => act(c.points[t[0].dataIndex].activity) || 'Không có dữ liệu' } } },
+      scales: { x: { grid: { display:false }, ticks: { maxTicksLimit: 5, maxRotation: 0, color:'#5f6b76' } }, y: { grace:'18%', min: s.min >= 0 && s.min < s.max / 3 ? 0 : undefined, border: { display:false }, grid: { color:'#E8ECF1' }, ticks: { maxTicksLimit: 5, color:'#5f6b76' } } } } });
 }
 </script>
 </body>

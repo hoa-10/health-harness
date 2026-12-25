@@ -48,10 +48,14 @@ def test_input_describes_without_values():
 
 
 def test_answer_and_chart():
-    text, columns, period = server.split_answer("Nhịp tim **82 bpm**.\n\n**CHART:** `hr_mean`, enmo\n"
+    text, columns, period, look = server.split_answer("Nhịp tim **82 bpm**.\n\n**CHART:** `hr_mean`, enmo\n"
+                                                "VIEW: compare\n**CAPTION:** Tim nhanh hơn khi đi bộ.\n"
                                                 "TIME_RANGE: 2026-12-23 21:00 to 2026-12-23 21:04")
     assert (text, columns, period) == ("Nhịp tim **82 bpm**.", ["hr_mean", "enmo"], ("2026-12-23 21:00", "2026-12-23 21:04"))
-    assert server.split_answer("ok\nCHART: none")[1:] == ([], None)
+    assert look == {"view": "compare", "caption": "Tim nhanh hơn khi đi bộ."}
+    assert server.split_answer("ok\nCHART: none") == ("ok", [], None, {"view": "time", "caption": ""})
+    assert server.chart_data(ROWS, ["hr_mean"], *period)["activities"] == [
+        {"activity": "walking", "minutes": 2.6, "mean": {"hr_mean": 100}}, {"activity": "sitting", "minutes": 2.4, "mean": {"hr_mean": 71}}]
     c = server.chart_data(ROWS[:2] + ROWS[3:], ["hr_mean"], *period)       # 21:02 was never recorded
     assert [p["hr_mean"] for p in c["points"]] == [70, 72, None, None, 100] and c["points"][2]["activity"] is None
     assert c["points"][3]["fall"] and c["columns"][0]["mean"] == 80.7
